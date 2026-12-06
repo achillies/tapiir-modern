@@ -2,6 +2,7 @@
 #define __TAPIIR_IMGUI_HXX__
 
 #include <string>
+#include <cmath>
 #include <vector>
 #include <algorithm>
 #include <cstring>
@@ -66,6 +67,34 @@ struct TapUIState {
 
     void PushToMTD(int id) {
         mtd->delaylen[id] = (delaylength_t)std::max(1, samples);
+    }
+    
+    float GetPanFromMTD(int id) const {
+        int outL = mtd->ChannelID(0);
+        int outR = mtd->ChannelID(1);
+        float l = std::fabs(mtd->GetGain(outL, id));
+        float r = std::fabs(mtd->GetGain(outR, id));
+        float sum = l + r;
+        if (sum < 0.0001f) return 0.0f; // Center if muted
+        return std::clamp((r - l) / sum, -1.0f, 1.0f);
+    }
+
+    void SetPanToMTD(int id, float pan) {
+        int outL = mtd->ChannelID(0);
+        int outR = mtd->ChannelID(1);
+        float curL = mtd->GetGain(outL, id);
+        float curR = mtd->GetGain(outR, id);
+
+        float level = std::max(std::fabs(curL), std::fabs(curR));
+        if (level < 0.0001f) level = 0.70f;
+
+        float sign = (std::fabs(curR) > std::fabs(curL))
+            ? (curR < 0.0f ? -1.0f : 1.0f)
+            : (curL < 0.0f ? -1.0f : 1.0f);
+
+        float angle = (std::clamp(pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f; // pi / 4
+        mtd->SetGain(outL, id, sign * level * std::cos(angle));
+        mtd->SetGain(outR, id, sign * level * std::sin(angle));
     }
 };
 

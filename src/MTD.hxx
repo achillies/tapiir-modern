@@ -12,6 +12,7 @@
 #ifndef __MTD__
 #define __MTD__
 
+#include <cmath>
 #include "MTDBase.hxx"
 
 /* template class for multi tap delay
@@ -24,22 +25,70 @@ template <class T, class T_IO> class MTD:public MTDBase
 private:
 	T* buffer;
 	T* gain;
+	float* lpState;
+	float* hpState;
+	float* hpPrevIn;
+	float lpCutoffHz;
+	float hpCutoffHz;
+	float lpAlpha;
+	float hpAlpha;
+	float sampleRate;
 
 	/**** the following might be specialized for specific data types ****/
 	float FromGain(const T& g) const { return (float) g; }
 	T ToGain(const float& v) const { return (T) v; }
 	void MulAdj( T& i ) const { }	
 	void Clip( T&) const {}
+
+	void UpdateFilterCoeffs()
+	{
+		const float twoPi = 6.28318530718f;
+		if (lpCutoffHz >= 19500.0f) {
+			lpAlpha = 1.0f;
+		} else {
+			float f = std::fmax(80.0f, lpCutoffHz);
+			lpAlpha = 1.0f - std::exp(-twoPi * f / sampleRate);
+		}
+
+		if (hpCutoffHz <= 25.0f) {
+			hpAlpha = 1.0f;
+		} else {
+			float f = std::fmin(4000.0f, hpCutoffHz);
+			float rc = 1.0f / (twoPi * f);
+			float dt = 1.0f / sampleRate;
+			hpAlpha = rc / (rc + dt);
+		}
+	}
+
+	inline T ProcessFeedbackFilter(int tapIdx, T sample)
+	{
+		float x = (float)sample;
+		if (hpAlpha < 0.9999f) {
+			float y = hpAlpha * (hpState[tapIdx] + x - hpPrevIn[tapIdx]);
+			hpPrevIn[tapIdx] = x;
+			hpState[tapIdx] = y;
+			x = y;
+		}
+		if (lpAlpha < 0.9999f) {
+			float y = lpState[tapIdx] + lpAlpha * (x - lpState[tapIdx]);
+			lpState[tapIdx] = y;
+			x = y;
+		}
+		return (T)x;
+	}
 	
 public:
 	MTD(const int& _size,const int& _nchannels,const int& _ndelays)
-	:MTDBase(_size,_nchannels,_ndelays)
+	:MTDBase(_size,_nchannels,_ndelays),
+	 lpCutoffHz(20000.0f), hpCutoffHz(20.0f), lpAlpha(1.0f), hpAlpha(1.0f), sampleRate(48000.0f)
 	{
 		int i;
 
 		buffer = new T[size];
-		
 		gain = new T[ (ndelays+nchannels) * (ndelays+nchannels+1) ];
+		lpState  = new float[ndelays]();
+		hpState  = new float[ndelays]();
+		hpPrevIn = new float[ndelays]();
 
 		T *aptr = gain;
 
@@ -53,16 +102,30 @@ public:
 	{
 		delete [] buffer;
 		delete [] gain;
+		delete [] lpState;
+		delete [] hpState;
+		delete [] hpPrevIn;
 	}
 
+	void SetFilterCutoffs(float hpHz, float lpHz, float fs = 48000.0f) override
+	{
+		hpCutoffHz = hpHz;
+		lpCutoffHz = lpHz;
+		sampleRate = fs;
+		UpdateFilterCoeffs();
+	}
+
+	float GetHPCutoff() const override { return hpCutoffHz; }
+	float GetLPCutoff() const override { return lpCutoffHz; }
+
 	/* set gain, normalized to 1 */	
-	void SetGain(int mixerid,int gainid,const float& val)
+	void SetGain(int mixerid,int gainid,const float& val) override
 	{
 		gain[ mixerid * (ndelays+nchannels+1) + gainid ] = ToGain(val);
 	}
 
 	/* get gain, normalized to 1 */	
-	float GetGain(int mixerid,int gainid) const
+	float GetGain(int mixerid,int gainid) const override
 	{
 		return FromGain(gain[ mixerid * (ndelays+nchannels+1) + gainid ]);
 	}
@@ -105,6 +168,7 @@ public:
 				acc*=*aptr++;
 				MulAdj(acc);				
 
+				acc = ProcessFeedbackFilter(i, acc);
 				Clip(acc);
 				
 				buffer[writeIndex[i]]=acc;
@@ -164,6 +228,7 @@ public:
 				acc*=*aptr++;
 				MulAdj(acc);				
 
+				acc = ProcessFeedbackFilter(i, acc);
 				Clip(acc);
 				
 				buffer[writeIndex[i]]=acc;

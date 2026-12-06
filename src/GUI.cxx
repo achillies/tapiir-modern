@@ -21,6 +21,45 @@ bool usebpm = false;
 
 namespace {
 
+void ApplyPingPongMatrix(AppState& app, float feedback, float wetLevel, bool stereoInputSum) {
+    int inL  = mtd->ChannelID(0);
+    int inR  = mtd->ChannelID(1);
+    int outL = mtd->ChannelID(0);
+    int outR = mtd->ChannelID(1);
+    int master = mtd->OverallID();
+
+    // Clear all tap input mixers and output tap sends
+    for (int t = 0; t < 6; t++) {
+        for (int g = 0; g < 8; g++) mtd->SetGain(t, g, 0.0f);
+        mtd->SetGain(t, master, 1.0f);
+        mtd->SetGain(outL, t, 0.0f);
+        mtd->SetGain(outR, t, 0.0f);
+    }
+
+    // Feed dry input into Tap 1 (L, or L+R summed)
+    mtd->SetGain(0, inL, 1.0f);
+    if (stereoInputSum) mtd->SetGain(0, inR, 1.0f);
+
+    // Cascade Tap 1 -> Tap 2 -> Tap 3 -> Tap 4 -> Tap 5 -> Tap 6, plus Tap 6 -> Tap 1 loop
+    for (int t = 0; t < 6; t++) {
+        int prevTap = (t == 0) ? 5 : (t - 1);
+        mtd->SetGain(t, prevTap, feedback);
+
+        // Alternate panning: Odd taps (0,2,4) -> Left, Even taps (1,3,5) -> Right
+        bool isLeft = (t % 2 == 0);
+        mtd->SetGain(outL, t, isLeft ? wetLevel : 0.0f);
+        mtd->SetGain(outR, t, isLeft ? 0.0f : wetLevel);
+    }
+
+    // Keep dry signal unity on outputs & master gain at 1.0
+    mtd->SetGain(outL, inL, 1.0f);
+    mtd->SetGain(outR, inR, 1.0f);
+    mtd->SetGain(outL, master, 1.0f);
+    mtd->SetGain(outR, master, 1.0f);
+
+    app.statusMsg = "Applied 6-Tap Stereo Ping-Pong";
+}
+
 void ApplyModernAudioStyle() {
     ImGuiStyle& style = ImGui::GetStyle();
     style.WindowRounding = 6.0f;
@@ -134,6 +173,30 @@ void DrawTapPanel(const char* title, int tapID, TapUIState& state) {
         state.SyncFromSamples();
         state.PushToMTD(tapID);
     }
+        ImGui::SetNextItemWidth(125.0f);
+    if (ImGui::InputInt("##samples", &state.samples, 10, 480)) {
+        state.samples = std::max(1, state.samples);
+        state.SyncFromSamples();
+        state.PushToMTD(tapID);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delay length in samples");
+
+    ImGui::SameLine(0, 6);
+    float pan = state.GetPanFromMTD(tapID);
+    char panFmt[16];
+    if (std::fabs(pan) < 0.02f) snprintf(panFmt, sizeof(panFmt), "C");
+    else if (pan < 0.0f) snprintf(panFmt, sizeof(panFmt), "L%.0f", -pan * 100.0f);
+    else snprintf(panFmt, sizeof(panFmt), "R%.0f", pan * 100.0f);
+
+    ImGui::SetNextItemWidth(88.0f);
+    if (ImGui::SliderFloat("##pan", &pan, -1.0f, 1.0f, panFmt)) {
+        state.SetPanToMTD(tapID, pan);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Stereo Output Pan (Double-click to Center)");
+        if (ImGui::IsMouseDoubleClicked(0)) state.SetPanToMTD(tapID, 0.0f);
+    }
+
     ImGui::EndChild();
 }
 
@@ -225,25 +288,20 @@ void run_gui(void) {
         ImGui::SetNextWindowSize(vp->WorkSize);
         ImGui::Begin("TapiirWorkspace", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
 
-        if (ImGui::Button("Load")) { ScanDirectory(app); app.fileModalIsSave = false; app.showFileModal = true; }
-        ImGui::SameLine();
+        if (ImGui::Button("Load Preset")) { ScanDirectory(app); app.fileModalIsSave = false; app.showFileModal = true; }
+        ImGui::SameLine(0, 12);
         if (ImGui::Button("Reload") && !app.currentFile.empty() && load_mtd((char*)app.currentFile.c_str()) == 0) {
             app.RefreshAllFromMTD(); app.statusMsg = "Reloaded: " + app.currentFile;
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Save")) {
+        ImGui::SameLine(0, 18);
+        if (ImGui::Button("Save Preset")) {
             if (!app.currentFile.empty()) { save_mtd((char*)app.currentFile.c_str()); app.statusMsg = "Saved: " + app.currentFile; }
             else { ScanDirectory(app); app.fileModalIsSave = true; app.showFileModal = true; }
         }
-        ImGui::SameLine();
+        ImGui::SameLine(0, 12);
         if (ImGui::Button("Save As...")) { ScanDirectory(app); app.fileModalIsSave = true; app.showFileModal = true; }
 
-        ImGui::SameLine(0, 18);
-        if (ImGui::Button("Show IR")) { ComputeIR(app); app.showIRModal = true; }
-        ImGui::SameLine();
-        if (ImGui::Button("Diagram")) app.showDiagramModal = true;
-
-        ImGui::SameLine(0, 18);
+        ImGui::SameLine(0, 50);
         if (ImGui::Checkbox("BPM", &usebpm)) {
             for (int i = 0; i < 6; i++) app.taps[i].SyncFromSamples();
         }
@@ -262,6 +320,46 @@ void run_gui(void) {
         }
         ImGui::EndDisabled();
 
+                ImGui::SameLine(0, 18);
+        static float hpHz = 20.0f;
+        static float lpHz = 20000.0f;
+        bool filterChanged = false;
+
+        ImGui::TextDisabled("HPF");
+        ImGui::SameLine(0, 4);
+        ImGui::SetNextItemWidth(95);
+        if (ImGui::SliderFloat("##hpf", &hpHz, 20.0f, 2000.0f, hpHz <= 25.0f ? "Off" : "%.0f Hz", ImGuiSliderFlags_Logarithmic)) {
+            filterChanged = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Feedback High-Pass Filter (Double-click to bypass)");
+            if (ImGui::IsMouseDoubleClicked(0)) { hpHz = 20.0f; filterChanged = true; }
+        }
+
+        ImGui::SameLine(0, 10);
+        ImGui::TextDisabled("LPF");
+        ImGui::SameLine(0, 4);
+        ImGui::SetNextItemWidth(105);
+        if (ImGui::SliderFloat("##lpf", &lpHz, 400.0f, 20000.0f, lpHz >= 19500.0f ? "Off" : "%.0f Hz", ImGuiSliderFlags_Logarithmic)) {
+            filterChanged = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Feedback Low-Pass Damping (Double-click to bypass)");
+            if (ImGui::IsMouseDoubleClicked(0)) { lpHz = 20000.0f; filterChanged = true; }
+        }
+
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button("Tape")) {
+            if (lpHz < 19500.0f || hpHz > 25.0f) { hpHz = 20.0f; lpHz = 20000.0f; }
+            else { hpHz = 140.0f; lpHz = 3800.0f; }
+            filterChanged = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Vintage Tape Echo Filtering (140 Hz – 3.8 kHz)");
+
+        if (filterChanged) {
+            mtd->SetFilterCutoffs(hpHz, lpHz);
+        }
+
         ImGui::SameLine(ImGui::GetContentRegionAvail().x - 240);
         ImGui::TextDisabled("%s", app.statusMsg.c_str());
         ImGui::Separator();
@@ -279,17 +377,72 @@ void run_gui(void) {
                     ImGui::SameLine(0, 6);
                     DrawTapPanel(tapNames[row][col], tapIDs[row][col], app.taps[tapIDs[row][col]]);
                 }
-            } else {
+                                    } else {
                 DrawMixerPanel(mixerNames[3][0], mixerIDs[3][0]);
-                ImGui::SameLine(0, 56);
+                ImGui::SameLine(0, 11);
                 DrawAboutCard(app);
-                ImGui::SameLine(0, 56);
+                ImGui::SameLine(0, 11);
+
+                ImGui::BeginGroup();
+                ImGui::Dummy(ImVec2(0, 46)); // Vertically centers the 3-button stack in the 195px row
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 8));
+
+                if (ImGui::Button("Ping-Pong", ImVec2(88, 28))) {
+                    ImGui::OpenPopup("PingPongPopup");
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Configure 6-Tap Stereo Ping-Pong Routing");
+                }
+
+                if (ImGui::Button("Show IR", ImVec2(88, 28))) {
+                    ComputeIR(app);
+                    app.showIRModal = true;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("View Live Stereo Impulse Response");
+                }
+
+                if (ImGui::Button("Diagram", ImVec2(88, 28))) {
+                    app.showDiagramModal = true;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("View Signal Flow & Panning Diagram");
+                }
+
+                ImGui::PopStyleVar();
+
+                if (ImGui::BeginPopup("PingPongPopup")) {
+                    static float ppFeedback = 0.55f;
+                    static float ppWet = 0.75f;
+                    static bool ppSumStereo = true;
+
+                    ImGui::TextColored(ImVec4(0.30f, 0.80f, 0.95f, 1.0f), "Stereo Ping-Pong Routing");
+                    ImGui::Separator();
+                    ImGui::SliderFloat("Cascade Feedback", &ppFeedback, 0.0f, 0.95f, "%.2f");
+                    ImGui::SliderFloat("Tap Output Level", &ppWet, 0.0f, 1.0f, "%.2f");
+                    ImGui::Checkbox("Sum L+R Input to Tap 1", &ppSumStereo);
+
+                    if (ImGui::Button("Apply 6-Tap Bounce", ImVec2(180, 0))) {
+                        ApplyPingPongMatrix(app, ppFeedback, ppWet, ppSumStereo);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Center All Pans")) {
+                        for (int i = 0; i < 6; i++) app.taps[i].SetPanToMTD(i, 0.0f);
+                    }
+                    ImGui::EndPopup();
+                }
+                ImGui::EndGroup();
+
+                ImGui::SameLine(0, 11);
                 DrawMixerPanel(mixerNames[3][1], mixerIDs[3][1]);
             }
+
         }
 
         DrawIRModal(app);
         DrawDiagramModal(app);
+        
         DrawFileModal(app);
 
         ImGui::End();

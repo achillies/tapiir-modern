@@ -58,6 +58,10 @@ public:
 	}
 	virtual void SetGain(int mixerid,int gainid,const float& val) = 0;
 	virtual float GetGain(int mixerid,int gainid) const = 0;
+    virtual void SetFilterCutoffs(float hpHz, float lpHz, float fs = 48000.0f) {}
+	virtual float GetHPCutoff() const { return 20.0f; }
+	virtual float GetLPCutoff() const { return 20000.0f; }
+
 };
 
 #endif

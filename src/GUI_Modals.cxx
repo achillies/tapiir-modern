@@ -5,26 +5,63 @@
 #include "imgui.h"
 #include "GUI.hxx"
 #include "FileIO.hxx"
+#include <vector>
+#include <cmath>
 
 void ComputeIR(AppState& app) {
-    if (!app.irMtd) {
-        app.irMtd = new MTD<float, short>(2048, 2, 6);
+    // 1. Find longest active delay across all 6 taps
+    unsigned int maxDelay = 256;
+    for (int i = 0; i < 6; i++) {
+        if (mtd->delaylen[i] > maxDelay) {
+            maxDelay = mtd->delaylen[i];
+        }
     }
+    // Cap at 5 seconds (240,000 samples @ 48kHz) so UI stays instant
+    maxDelay = std::min(maxDelay, 240000u);
+
+    // Simulate 3x the longest tap so feedback repeats are visible
+    unsigned int simSamples = std::max(512u, maxDelay * 3);
+    int step = std::max(1, (int)(simSamples / 512));
+    int totalFrames = 512 * step;
+
+    // Power-of-2 ring buffer strictly larger than maxDelay
+    int reqBufSize = 2048;
+    while (reqBufSize <= (int)maxDelay) reqBufSize <<= 1;
+
+    delete app.irMtd;
+    app.irMtd = new MTD<float, short>(reqBufSize, 2, 6);
+    app.irMtd->SetFilterCutoffs(mtd->GetHPCutoff(), mtd->GetLPCutoff());
+
+
+    // Copy 8x9 gain matrix
     for (int j = 0; j < 8; j++) {
         for (int i = 0; i < 9; i++) {
             app.irMtd->SetGain(j, i, mtd->GetGain(j, i));
         }
     }
+    // Copy tap lengths
     for (int i = 0; i < 6; i++) {
-        app.irMtd->delaylen[i] = mtd->delaylen[i];
-        if (app.irMtd->delaylen[i] > 256) {
-            app.irMtd->delaylen[i] = 1;
-            app.irMtd->SetGain(i, app.irMtd->OverallID(), 0);
-        }
+        app.irMtd->delaylen[i] = std::min((unsigned int)(reqBufSize - 1), (unsigned int)mtd->delaylen[i]);
     }
+
+    // Run a single dry impulse (Left & Right) through the offline engine
+    std::vector<short> tempBuf(totalFrames * 2, 0);
+    tempBuf[0] = 32767;
+    tempBuf[1] = 32767;
+    app.irMtd->Apply(tempBuf.data(), totalFrames);
+
+    // Peak-hold downsample into 512 display bins
     memset(app.irOutBuffer, 0, sizeof(app.irOutBuffer));
-    app.irOutBuffer[0] = 32767;
-    app.irMtd->Apply(app.irOutBuffer, 512);
+    for (int i = 0; i < 512; i++) {
+        short peakL = 0, peakR = 0;
+        for (int k = 0; k < step; k++) {
+            int idx = (i * step + k) * 2;
+            if (std::abs(tempBuf[idx]) > std::abs(peakL)) peakL = tempBuf[idx];
+            if (std::abs(tempBuf[idx + 1]) > std::abs(peakR)) peakR = tempBuf[idx + 1];
+        }
+        app.irOutBuffer[i * 2]     = peakL;
+        app.irOutBuffer[i * 2 + 1] = peakR;
+    }
 }
 
 void DrawIRModal(AppState& app) {
@@ -32,11 +69,18 @@ void DrawIRModal(AppState& app) {
         ImGui::OpenPopup("Impulse Response");
         app.showIRModal = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(580, 460), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(620, 460), ImGuiCond_FirstUseEver);
     if (ImGui::BeginPopupModal("Impulse Response", nullptr, ImGuiWindowFlags_NoScrollbar)) {
-        if (ImGui::Button("Recalculate IR")) ComputeIR(app);
+        // Keep IR live-updated while modal is open
+        ComputeIR(app);
+
+        unsigned int maxDelay = 256;
+        for (int i = 0; i < 6; i++) maxDelay = std::max(maxDelay, (unsigned int)mtd->delaylen[i]);
+        float windowMs = (std::min(maxDelay, 240000u) * 3.0f / 48000.0f) * 1000.0f;
+
+        ImGui::Text("Window: %.1f ms", windowMs);
         ImGui::SameLine();
-        ImGui::TextDisabled("First 512 samples impulse response (Left / Right)");
+        ImGui::TextDisabled("(Live stereo impulse response — Cyan: Left, Amber: Right)");
         ImGui::Separator();
 
         ImVec2 pos = ImGui::GetCursorScreenPos();
@@ -46,23 +90,44 @@ void DrawIRModal(AppState& app) {
         draw->AddRectFilled(pos, ImVec2(pos.x + sz.x, pos.y + sz.y), IM_COL32(18, 20, 24, 255), 4.0f);
         draw->AddRect(pos, ImVec2(pos.x + sz.x, pos.y + sz.y), IM_COL32(60, 68, 80, 255), 4.0f);
 
+        // Add subtle horizontal padding so t=0 spike isn't hidden under the border
+        float padX = 12.0f;
+        float plotW = sz.x - padX * 2.0f;
+
         float ycL = pos.y + sz.y * 0.25f;
         float ycR = pos.y + sz.y * 0.75f;
-        float scaleY = (sz.y * 0.22f) / 32768.0f;
+        float scaleY = (sz.y * 0.21f) / 32768.0f;
 
-        draw->AddLine(ImVec2(pos.x, ycL), ImVec2(pos.x + sz.x, ycL), IM_COL32(55, 62, 72, 255));
-        draw->AddLine(ImVec2(pos.x, ycR), ImVec2(pos.x + sz.x, ycR), IM_COL32(55, 62, 72, 255));
+        draw->AddLine(ImVec2(pos.x + padX, ycL), ImVec2(pos.x + padX + plotW, ycL), IM_COL32(55, 62, 72, 255));
+        draw->AddLine(ImVec2(pos.x + padX, ycR), ImVec2(pos.x + padX + plotW, ycR), IM_COL32(55, 62, 72, 255));
 
+        bool hasEchoes = false;
         for (int i = 0; i < 512; i++) {
-            float x = pos.x + (float(i) / 512.0f) * sz.x;
-            float valL = app.irOutBuffer[i * 2] * scaleY;
-            float valR = app.irOutBuffer[i * 2 + 1] * scaleY;
-            draw->AddLine(ImVec2(x, ycL), ImVec2(x, ycL - valL), IM_COL32(56, 200, 240, 255), 1.5f);
-            draw->AddLine(ImVec2(x, ycR), ImVec2(x, ycR - valR), IM_COL32(245, 165, 55, 255), 1.5f);
+            float x = pos.x + padX + (float(i) / 511.0f) * plotW;
+            short sL = app.irOutBuffer[i * 2];
+            short sR = app.irOutBuffer[i * 2 + 1];
+            if (i > 0 && (std::abs(sL) > 50 || std::abs(sR) > 50)) hasEchoes = true;
+
+            if (sL != 0) {
+                float valL = sL * scaleY;
+                draw->AddLine(ImVec2(x, ycL), ImVec2(x, ycL - valL), IM_COL32(56, 200, 240, 255), 2.0f);
+                draw->AddCircleFilled(ImVec2(x, ycL - valL), 2.5f, IM_COL32(140, 235, 255, 255));
+            }
+            if (sR != 0) {
+                float valR = sR * scaleY;
+                draw->AddLine(ImVec2(x, ycR), ImVec2(x, ycR - valR), IM_COL32(245, 165, 55, 255), 2.0f);
+                draw->AddCircleFilled(ImVec2(x, ycR - valR), 2.5f, IM_COL32(255, 215, 130, 255));
+            }
         }
 
-        draw->AddText(ImVec2(pos.x + 8, pos.y + 6), IM_COL32(56, 200, 240, 255), "LEFT CHANNEL");
-        draw->AddText(ImVec2(pos.x + 8, pos.y + sz.y * 0.5f + 6), IM_COL32(245, 165, 55, 255), "RIGHT CHANNEL");
+        draw->AddText(ImVec2(pos.x + 12, pos.y + 8), IM_COL32(56, 200, 240, 255), "LEFT CHANNEL");
+        draw->AddText(ImVec2(pos.x + 12, pos.y + sz.y * 0.5f + 8), IM_COL32(245, 165, 55, 255), "RIGHT CHANNEL");
+
+        if (!hasEchoes) {
+            draw->AddText(ImVec2(pos.x + sz.x * 0.5f - 175, pos.y + sz.y * 0.5f - 8),
+                          IM_COL32(170, 175, 185, 255),
+                          "No delay echoes active (increase Tap Input/Output gains or click Ping-Pong)");
+        }
 
         ImGui::Dummy(sz);
         if (ImGui::Button("Close", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
@@ -75,7 +140,7 @@ void DrawDiagramModal(AppState& app) {
         ImGui::OpenPopup("Signal Flow Diagram");
         app.showDiagramModal = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(640, 340), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(660, 360), ImGuiCond_FirstUseEver);
     if (ImGui::BeginPopupModal("Signal Flow Diagram", nullptr)) {
         ImVec2 p = ImGui::GetCursorScreenPos();
         ImVec2 sz = ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y - 36);
@@ -87,29 +152,71 @@ void DrawDiagramModal(AppState& app) {
         d->AddRectFilled(ImVec2(p.x + 25, midY - 40), ImVec2(p.x + 115, midY + 40), IM_COL32(38, 70, 90, 255), 5.0f);
         d->AddText(ImVec2(p.x + 42, midY - 14), IM_COL32(255, 255, 255, 255), "STEREO\nINPUT");
 
-        float busX = p.x + 190;
+        float busX = p.x + 185;
         d->AddLine(ImVec2(p.x + 115, midY), ImVec2(busX, midY), IM_COL32(100, 210, 240, 255), 2.0f);
         d->AddLine(ImVec2(busX, p.y + 30), ImVec2(busX, p.y + sz.y - 30), IM_COL32(100, 210, 240, 255), 3.0f);
         d->AddText(ImVec2(busX - 35, p.y + 10), IM_COL32(100, 210, 240, 255), "8x9 MIX MATRIX");
 
-        for (int i = 0; i < 6; i++) {
-            float ty = p.y + 35 + i * ((sz.y - 70) / 5.0f);
-            d->AddLine(ImVec2(busX, ty), ImVec2(p.x + 270, ty), IM_COL32(180, 180, 190, 255), 1.5f);
-            d->AddRectFilled(ImVec2(p.x + 270, ty - 13), ImVec2(p.x + 390, ty + 13), IM_COL32(65, 52, 34, 255), 4.0f);
-            d->AddRect(ImVec2(p.x + 270, ty - 13), ImVec2(p.x + 390, ty + 13), IM_COL32(245, 165, 55, 255), 4.0f);
-            char buf[32];
-            snprintf(buf, sizeof(buf), "Tap %d (%u smp)", i + 1, mtd->delaylen[i]);
-            d->AddText(ImVec2(p.x + 278, ty - 7), IM_COL32(255, 230, 190, 255), buf);
+        int outL = mtd->ChannelID(0);
+        int outR = mtd->ChannelID(1);
+        float outMasterL = mtd->GetGain(outL, mtd->OverallID());
+        float outMasterR = mtd->GetGain(outR, mtd->OverallID());
 
-            float fbX = p.x + 425 + i * 6;
-            d->AddLine(ImVec2(p.x + 390, ty), ImVec2(fbX, ty), IM_COL32(245, 165, 55, 180), 1.5f);
-            d->AddLine(ImVec2(fbX, ty), ImVec2(fbX, p.y + sz.y - 18 - i * 2), IM_COL32(245, 165, 55, 180), 1.5f);
-            d->AddLine(ImVec2(fbX, p.y + sz.y - 18 - i * 2), ImVec2(busX, p.y + sz.y - 18 - i * 2), IM_COL32(245, 165, 55, 180), 1.5f);
+        // Dry through-lines from Mix Matrix to Stereo Output (if active)
+        float dryL = std::fabs(mtd->GetGain(outL, mtd->ChannelID(0)) * outMasterL);
+        float dryR = std::fabs(mtd->GetGain(outR, mtd->ChannelID(1)) * outMasterR);
+        if (dryL > 0.01f) {
+            d->AddLine(ImVec2(busX, midY - 12), ImVec2(p.x + 515, midY - 22),
+                       IM_COL32(56, 200, 240, 140), 1.5f);
+        }
+        if (dryR > 0.01f) {
+            d->AddLine(ImVec2(busX, midY + 12), ImVec2(p.x + 515, midY + 22),
+                       IM_COL32(245, 165, 55, 140), 1.5f);
         }
 
-        d->AddLine(ImVec2(busX, midY), ImVec2(p.x + 500, midY), IM_COL32(100, 210, 240, 255), 2.0f);
-        d->AddRectFilled(ImVec2(p.x + 500, midY - 40), ImVec2(p.x + 600, midY + 40), IM_COL32(38, 90, 65, 255), 5.0f);
-        d->AddText(ImVec2(p.x + 522, midY - 14), IM_COL32(255, 255, 255, 255), "STEREO\nOUTPUT");
+        for (int i = 0; i < 6; i++) {
+            float ty = p.y + 35 + i * ((sz.y - 70) / 5.0f);
+            d->AddLine(ImVec2(busX, ty), ImVec2(p.x + 245, ty), IM_COL32(180, 180, 190, 255), 1.5f);
+
+            float pan = app.taps[i].GetPanFromMTD(i);
+            char panTag[12];
+            if (std::fabs(pan) < 0.02f) snprintf(panTag, sizeof(panTag), "C");
+            else if (pan < 0.0f) snprintf(panTag, sizeof(panTag), "L%.0f", -pan * 100.0f);
+            else snprintf(panTag, sizeof(panTag), "R%.0f", pan * 100.0f);
+
+            d->AddRectFilled(ImVec2(p.x + 245, ty - 13), ImVec2(p.x + 415, ty + 13), IM_COL32(65, 52, 34, 255), 4.0f);
+            d->AddRect(ImVec2(p.x + 245, ty - 13), ImVec2(p.x + 415, ty + 13), IM_COL32(245, 165, 55, 255), 4.0f);
+            char buf[48];
+            snprintf(buf, sizeof(buf), "Tap %d (%u) [%s]", i + 1, mtd->delaylen[i], panTag);
+            d->AddText(ImVec2(p.x + 252, ty - 7), IM_COL32(255, 230, 190, 255), buf);
+
+            // Feedback bus loop back to 8x9 Mix Matrix
+            float fbX = p.x + 430 + i * 5;
+            d->AddLine(ImVec2(p.x + 415, ty), ImVec2(fbX, ty), IM_COL32(245, 165, 55, 150), 1.5f);
+            d->AddLine(ImVec2(fbX, ty), ImVec2(fbX, p.y + sz.y - 18 - i * 2), IM_COL32(245, 165, 55, 150), 1.5f);
+            d->AddLine(ImVec2(fbX, p.y + sz.y - 18 - i * 2), ImVec2(busX, p.y + sz.y - 18 - i * 2), IM_COL32(245, 165, 55, 150), 1.5f);
+
+            // Direct Stereo Output sends (Cyan = Left Out, Amber = Right Out)
+            float sendL = std::fabs(mtd->GetGain(outL, i) * outMasterL);
+            float sendR = std::fabs(mtd->GetGain(outR, i) * outMasterR);
+            if (sendL > 0.01f) {
+                int alphaL = (int)std::clamp(sendL * 255.0f, 70.0f, 255.0f);
+                d->AddLine(ImVec2(p.x + 415, ty - 3), ImVec2(p.x + 515, midY - 16),
+                           IM_COL32(56, 200, 240, alphaL), 1.5f + sendL * 1.5f);
+            }
+            if (sendR > 0.01f) {
+                int alphaR = (int)std::clamp(sendR * 255.0f, 70.0f, 255.0f);
+                d->AddLine(ImVec2(p.x + 415, ty + 3), ImVec2(p.x + 515, midY + 16),
+                           IM_COL32(245, 165, 55, alphaR), 1.5f + sendR * 1.5f);
+            }
+        }
+
+        d->AddRectFilled(ImVec2(p.x + 515, midY - 40), ImVec2(p.x + 615, midY + 40), IM_COL32(38, 90, 65, 255), 5.0f);
+        d->AddText(ImVec2(p.x + 537, midY - 14), IM_COL32(255, 255, 255, 255), "STEREO\nOUTPUT");
+
+        // Color legend in top-right corner
+        d->AddText(ImVec2(p.x + 470, p.y + 10), IM_COL32(56, 200, 240, 255), "L Out");
+        d->AddText(ImVec2(p.x + 515, p.y + 10), IM_COL32(245, 165, 55, 255), "R Out");
 
         ImGui::Dummy(sz);
         if (ImGui::Button("Close", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
