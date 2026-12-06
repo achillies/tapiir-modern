@@ -1,95 +1,103 @@
-/*
-** TAPIIR, A software multitap delay with realtime I/O
-**
-** This software is copyright (c) 2000-2002 by Maarten de Boer
-**
-** You are free to distribute this software under the terms of
-** the GNU General Public License.
-** On Debian systems, the complete text of the GNU General Public
-** License can be found in /usr/share/common-licenses/GPL file.
-**
-*/
-#ifndef __GUI__
-#define __GUI__
+#ifndef __TAPIIR_IMGUI_HXX__
+#define __TAPIIR_IMGUI_HXX__
 
-#include <FL/Fl_Window.H>
-#include <FL/Fl_Button.H>
-#include <FL/Fl_Input.H>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <system_error>
+#include <SDL_opengl.h>
+#include "MTD.hxx"
+#include "MTDdecl.hxx"
+#include "globals.hxx"
 
-#include "tapiir_diagram.hxx"
+struct TapUIState {
+    char digits[9] = {'0','0','0','0','0','0','0','0', 0};
+    int samples = 1;
+    static constexpr int pointPos = 3;
 
-#include <stdlib.h> /* atoi */
+    void SyncFromSamples() {
+        int s = std::max(1, samples);
+        int t = usebpm
+            ? int((double(s) * 256.0 * double(bpm)) / (48000.0 * 60.0))
+            : int((double(s) * 100000.0 / 48000.0));
 
-class IRWindow;
-class Mixer;
-class Tap;
+        int div = usebpm ? division2 : division1;
+        if (div < 1) div = 1;
 
-class GUI:public Fl_Window
-{
-private:
-	IRWindow* mIRWindow;
+        char* ptr = digits + 8;
+        *ptr = 0;
+        int dec = 0;
+        while (dec < 8 - pointPos) {
+            ptr--;
+            *ptr = '0' + (t % div);
+            t /= div;
+            dec++;
+        }
+        div = division1;
+        while (dec < 8) {
+            ptr--;
+            *ptr = '0' + (t % div);
+            t /= div;
+            dec++;
+        }
+    }
 
-	char* mFilename;
+    void CalcSamplesFromDigits() {
+        int div = division1;
+        unsigned int t = 0;
+        for (int i = 0; i < 8; i++) {
+            if (i == pointPos && usebpm) div = std::max(1, division2);
+            t *= div;
+            t += (digits[i] - '0');
+        }
+        unsigned int s = usebpm
+            ? (unsigned int)((double(t) * 48000.0 * 60.0 / double(std::max(1, bpm))) / 256.0)
+            : (unsigned int)((double(t) * 48000.0 / 100000.0));
 
-	Mixer* mMixers[8];
-	Tap* mTaps[6];
+        samples = std::max(1u, s);
+    }
 
-	Fl_Input* mBPMInput;
-	Fl_Input* mDIVInput;
-public:
-	GUI(int wi,int hi);
+    void PullFromMTD(int id) {
+        samples = std::max(1, (int)mtd->delaylen[id]);
+        SyncFromSamples();
+    }
 
-	void SetFilename(char* filename);
-	void SetValues(void);
-
-	void Load(void);
-	void Reload(void);
-	void Save(void);
-	void SaveAs(void);
-	void Load(char* filename);
-	void Save(char* filename);
-	void ShowIR(void);
-	void SetBPM(int val);
-	void SetDivision(int val);
-	void UseBPM(int val);
-	
-	static void load_cb(Fl_Button*b) {
-		GUI* g=(GUI*) b->parent();		
-		g->Load();
-	}
-	static void save_cb(Fl_Button*b) {
-		GUI* g=(GUI*) b->parent();		
-		g->Save();
-	}
-	static void saveas_cb(Fl_Button*b) {
-		GUI* g=(GUI*) b->parent();		
-		g->SaveAs();
-	}
-	static void reload_cb(Fl_Button*b) {
-		GUI* g=(GUI*) b->parent();		
-		g->Reload();
-	}
-		
-	static void show_ir_cb(Fl_Button*b) {
-		GUI* g=(GUI*) b->parent();		
-		g->ShowIR();
-	}
-	static void bpm_cb(Fl_Input *b) {
-		GUI* g=(GUI*) b->parent();		
-		g->SetBPM(atoi(b->value()));
-	}
-	static void div_cb(Fl_Input *b) {
-		GUI* g=(GUI*) b->parent();		
-		g->SetDivision(atoi(b->value()));
-	}
-	static void usebpm_cb(Fl_Button *b) {
-		GUI* g=(GUI*) b->parent();		
-		g->UseBPM(b->value());
-	}
-
-	static void show_diagram_cb(Fl_Button*b) {
-		tapiir_diagram()->show();
-	}
+    void PushToMTD(int id) {
+        mtd->delaylen[id] = (delaylength_t)std::max(1, samples);
+    }
 };
+
+struct AppState {
+    TapUIState taps[6];
+    std::string currentFile;
+    char fileInputBuf[512] = "untitled.mtd";
+    std::filesystem::path launchDir = std::filesystem::current_path();
+    std::filesystem::path currentDir = std::filesystem::current_path();
+    std::vector<std::string> dirSubFolders;
+    std::vector<std::string> dirMtdFiles;
+
+    bool showIRModal = false;
+    bool showDiagramModal = false;
+    bool showFileModal = false;
+    bool fileModalIsSave = false;
+    std::string statusMsg = "Ready";
+
+    short irOutBuffer[1024] = {0};
+    MTD<float, short>* irMtd = nullptr;
+    GLuint tapirTex = 0;
+
+    void RefreshAllFromMTD() {
+        for (int i = 0; i < 6; i++) taps[i].PullFromMTD(i);
+    }
+};
+
+void ScanDirectory(AppState& app);
+void DrawIRModal(AppState& app);
+void DrawDiagramModal(AppState& app);
+void DrawFileModal(AppState& app);
+void ComputeIR(AppState& app);
+GLuint CreateOriginalTapirTexture();
 
 #endif

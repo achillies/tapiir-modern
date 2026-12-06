@@ -1,0 +1,13 @@
+# Compiled binaries and object files
+*.o
+tapiir_modern
+tapiir
+
+# Third-party dependencies fetched via make setup
+third_party/
+
+# Editor / OS clutter
+.vscode/
+.idea/
+*.swp
+.DS_Store
