@@ -11,3 +11,6 @@ third_party/
 .idea/
 *.swp
 .DS_Store
+
+# Dear ImGui runtime window state
+imgui.ini
