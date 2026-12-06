@@ -1,6 +1,8 @@
 # TAPIIR (Modernized UI)
 
-![TAPIIR Modern UI](doc/screenshot.png)(doc/response.png)(doc/diagram.png)
+![TAPIIR Modern UI](doc/screenshot.png)
+![TAPIIR Response](doc/response.png)
+![TAPIIR Diagram](doc/diagram.png)
 
 A modernized **Dear ImGui + SDL2 + OpenGL3** port of **Tapiir** (`v0.7.3`), the classic real-time 6-tap multitap delay and feedback matrix audio processor originally created by Maarten de Boer (2000–2002).
 
