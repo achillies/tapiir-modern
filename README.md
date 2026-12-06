@@ -13,9 +13,28 @@ A modernized **Dear ImGui + SDL2 + OpenGL3** port of **Tapiir** (`v0.7.3`), the 
 - **Directory & Quick-Jump Preset Browser:** Full filesystem navigation for loading and saving `.mtd` presets, with one-click bookmarks to `Home` and `examples/`.
 - **Zero-Bloat Build:** Compiles cleanly on modern Linux distributions via a standalone `Makefile` while keeping the original ALSA and JACK real-time DSP engine intact.
 - **Repository & Build Cleanup:** Removed Legacy 2002 Autotools & Unused Files: Cleaned up obsolete configure, Makefile.am, Makefile.in, aclocal.m4, depcomp, install-sh, missing, mkinstalldirs, old binaries (tapiir, tapiir_alsa, tapiir_jack), compiled .o files, and temporary text dumps (all_tapiir_src.txt, tapiir_src.txt, list1.txt).
--**Per-Tap Stereo Panning & 6-Tap Ping-Pong Generator** Added GetPanFromMTD() and SetPanToMTD() to TapUIState, deriving each tap's stereo position (L100 to R100) from the existing 8×9 output matrix and applying an equal-power pan law (cos/sin) while preserving level, phase polarity, and .mtd preset compatibility. Added a per-tap Pan slider (L100–C–R100, double-click to center) inside DrawTapPanel next to the sample delay input. Added a Ping-Pong generator popup (ApplyPingPongMatrix) with adjustable Cascade Feedback, Tap Output Level, Sum L+R Input to Tap 1, and Center All Pans, automatically cascading Taps 1→6 while alternating hard-Left and hard-Right output routing.
-- **Feedback Low-Pass & High-Pass Filtering (Analog Tape Character)** Added lightweight, real-time-safe 1-pole High-Pass (20 Hz–2000 Hz) and Low-Pass (400 Hz–20000 Hz) feedback filters per delay line (ProcessFeedbackFilter) with zero-overhead bypass when set to Off. Exposed virtual SetFilterCutoffs(), GetHPCutoff(), and GetLPCutoff() methods on MTDBase and implemented them in MTD. Added logarithmic HPF and LPF sliders (with double-click bypass) plus a one-click Tape warmth toggle (140 Hz HPF / 3.8 kHz LPF) to the top toolbar.
-- **UI Layout & Interactive Visualizer Upgrades** Moved Ping-Pong, Show IR, and Diagram out of the top toolbar and stacked them vertically in the bottom utility column between the About card and the Right Output Mixer. Live Stereo Impulse Response (ComputeIR & DrawIRModal): Fixed the 256-sample cutoff bug so real-world delay lengths (up to 5 seconds) peak-hold cleanly into the 512-point stereo scope, live-update while open, and reflect the active HPF/LPF tape filtering. Signal Flow Diagram (DrawDiagramModal): Added live [L/C/R] pan badges to every tap block and color-coded Left (Cyan) and Right (Amber) output routing lines.
+-**Per-Tap Stereo Panning & 6-Tap Ping-Pong Generator**
+	• Added GetPanFromMTD() and SetPanToMTD() to TapUIState, deriving each tap's stereo position (L100 to R100) from the existing 8×9 output matrix and applying an equal-power pan law (cos/sin) while preserving level, phase polarity, and .mtd preset compatibility.
+	• Added a per-tap Pan slider (L100–C–R100, double-click to center) inside DrawTapPanel next to the sample delay input.
+	• Added a Ping-Pong generator popup (ApplyPingPongMatrix) with adjustable Cascade Feedback, Tap Output Level, Sum L+R Input to Tap 1, and Center All Pans, automatically cascading Taps 1→6 while alternating hard-Left and hard-Right output routing.
+- **Feedback Low-Pass & High-Pass Filtering (Analog Tape Character)**
+	• Added lightweight, real-time-safe 1-pole High-Pass (20 Hz–2000 Hz) and Low-Pass (400 Hz–20000 Hz) feedback filters per delay line (ProcessFeedbackFilter) with zero-overhead bypass when set to Off.
+	• Exposed virtual SetFilterCutoffs(), GetHPCutoff(), and GetLPCutoff() methods on MTDBase and implemented them in MTD.
+	• Added logarithmic HPF and LPF sliders (with double-click bypass) plus a one-click Tape warmth toggle (140 Hz HPF / 3.8 kHz LPF) to the top toolbar.
+- **UI Layout & Interactive Visualizer Upgrades**
+	• Moved Ping-Pong, Show IR, and Diagram out of the top toolbar and stacked them vertically in the bottom utility column between the About card and the Right Output Mixer.
+    • Live Stereo Impulse Response (ComputeIR & DrawIRModal): Fixed the 256-sample cutoff bug so real-world delay lengths (up to 5 seconds) peak-hold cleanly into the 512-point stereo scope, live-update while open, and reflect the active HPF/LPF tape filtering.
+	• Signal Flow Diagram (DrawDiagramModal): Added live [L/C/R] pan badges to every tap block and color-coded Left (Cyan) and Right (Amber) output routing lines.
+- **Per-Tap Mute (M) & Solo (S) Controls**
+	•  Added muted, soloed, savedOutL, savedOutR, and hasSavedOut to TapUIState so muting or soloing temporarily gates Left/Right output sends without losing saved output levels, phase polarity, or stereo pan positions.
+	• Updated GetPanFromMTD() and SetPanToMTD() to preserve and display each tap's saved stereo pan while muted or soloed.
+	• Added ApplyMuteSoloState() to AppState (with Solo overriding Mute in standard DAW mixer style) and updated RefreshAllFromMTD() to reset mute/solo states when loading a preset.
+    • Added red M and amber S toggle buttons to the top-right header of every Tap 1–6 panel.
+	• Updated ApplyPingPongMatrix() to reset active mute/solo flags when applying a new ping-pong matrix.
+- **Tap Tempo (Tap Button + T Key Hotkey)**
+	• Added RegisterTapTempo(AppState& app) using a 5-tap (4-interval) rolling average via SDL_GetTicks64() with an automatic 2-second inactivity reset.
+	• Automatically enables BPM sync and recalculates all 6 taps' sample lengths on the second tap.
+	• Added a Tap button next to DIV on the top toolbar and bound the T key (when no text input is active).
 ## Dependencies (Debian / Ubuntu)
 ```bash
 sudo apt update

@@ -17,6 +17,11 @@ struct TapUIState {
     char digits[9] = {'0','0','0','0','0','0','0','0', 0};
     int samples = 1;
     static constexpr int pointPos = 3;
+    bool muted = false;
+    bool soloed = false;
+    float savedOutL = 0.0f;
+    float savedOutR = 0.0f;
+    bool hasSavedOut = false;
 
     void SyncFromSamples() {
         int s = std::max(1, samples);
@@ -68,22 +73,22 @@ struct TapUIState {
     void PushToMTD(int id) {
         mtd->delaylen[id] = (delaylength_t)std::max(1, samples);
     }
-    
+
     float GetPanFromMTD(int id) const {
         int outL = mtd->ChannelID(0);
         int outR = mtd->ChannelID(1);
-        float l = std::fabs(mtd->GetGain(outL, id));
-        float r = std::fabs(mtd->GetGain(outR, id));
+        float l = std::fabs(hasSavedOut ? savedOutL : mtd->GetGain(outL, id));
+        float r = std::fabs(hasSavedOut ? savedOutR : mtd->GetGain(outR, id));
         float sum = l + r;
-        if (sum < 0.0001f) return 0.0f; // Center if muted
+        if (sum < 0.0001f) return 0.0f;
         return std::clamp((r - l) / sum, -1.0f, 1.0f);
     }
 
     void SetPanToMTD(int id, float pan) {
         int outL = mtd->ChannelID(0);
         int outR = mtd->ChannelID(1);
-        float curL = mtd->GetGain(outL, id);
-        float curR = mtd->GetGain(outR, id);
+        float curL = hasSavedOut ? savedOutL : mtd->GetGain(outL, id);
+        float curR = hasSavedOut ? savedOutR : mtd->GetGain(outR, id);
 
         float level = std::max(std::fabs(curL), std::fabs(curR));
         if (level < 0.0001f) level = 0.70f;
@@ -92,9 +97,17 @@ struct TapUIState {
             ? (curR < 0.0f ? -1.0f : 1.0f)
             : (curL < 0.0f ? -1.0f : 1.0f);
 
-        float angle = (std::clamp(pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f; // pi / 4
-        mtd->SetGain(outL, id, sign * level * std::cos(angle));
-        mtd->SetGain(outR, id, sign * level * std::sin(angle));
+        float angle = (std::clamp(pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
+        float newL = sign * level * std::cos(angle);
+        float newR = sign * level * std::sin(angle);
+
+        if (hasSavedOut) {
+            savedOutL = newL;
+            savedOutR = newR;
+        } else {
+            mtd->SetGain(outL, id, newL);
+            mtd->SetGain(outR, id, newR);
+        }
     }
 };
 
@@ -118,7 +131,39 @@ struct AppState {
     GLuint tapirTex = 0;
 
     void RefreshAllFromMTD() {
-        for (int i = 0; i < 6; i++) taps[i].PullFromMTD(i);
+        for (int i = 0; i < 6; i++) {
+            taps[i].muted = false;
+            taps[i].soloed = false;
+            taps[i].hasSavedOut = false;
+            taps[i].PullFromMTD(i);
+        }
+    }
+
+    void ApplyMuteSoloState() {
+        int outL = mtd->ChannelID(0);
+        int outR = mtd->ChannelID(1);
+
+        bool anySolo = false;
+        for (int i = 0; i < 6; i++) {
+            if (taps[i].soloed) { anySolo = true; break; }
+        }
+
+        for (int i = 0; i < 6; i++) {
+            bool shouldSilence = taps[i].muted || (anySolo && !taps[i].soloed);
+            if (shouldSilence) {
+                if (!taps[i].hasSavedOut) {
+                    taps[i].savedOutL = mtd->GetGain(outL, i);
+                    taps[i].savedOutR = mtd->GetGain(outR, i);
+                    taps[i].hasSavedOut = true;
+                }
+                mtd->SetGain(outL, i, 0.0f);
+                mtd->SetGain(outR, i, 0.0f);
+            } else if (taps[i].hasSavedOut) {
+                mtd->SetGain(outL, i, taps[i].savedOutL);
+                mtd->SetGain(outR, i, taps[i].savedOutR);
+                taps[i].hasSavedOut = false;
+            }
+        }
     }
 };
 

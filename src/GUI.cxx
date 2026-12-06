@@ -3,7 +3,7 @@
 #include <cmath>
 #include <algorithm>
 #include <filesystem>
-
+#include <vector>
 #include <SDL.h>
 #include <SDL_opengl.h>
 
@@ -21,7 +21,40 @@ bool usebpm = false;
 
 namespace {
 
-void ApplyPingPongMatrix(AppState& app, float feedback, float wetLevel, bool stereoInputSum) {
+void RegisterTapTempo(AppState& app) {
+    static std::vector<Uint64> tapTimes;
+    Uint64 now = SDL_GetTicks64();
+
+    // Reset history if more than 2 seconds passed since last tap
+    if (!tapTimes.empty() && (now - tapTimes.back()) > 2000) {
+        tapTimes.clear();
+    }
+
+    tapTimes.push_back(now);
+    if (tapTimes.size() > 5) {
+        tapTimes.erase(tapTimes.begin()); // Keep rolling window of last 4 intervals
+    }
+
+    if (tapTimes.size() >= 2) {
+        double totalMs = double(tapTimes.back() - tapTimes.front());
+        double avgMs = totalMs / double(tapTimes.size() - 1);
+        if (avgMs > 1.0) {
+            bpm = std::clamp((int)std::lround(60000.0 / avgMs), 20, 400);
+            if (!usebpm) {
+                usebpm = true;
+            }
+            for (int i = 0; i < 6; i++) {
+                app.taps[i].CalcSamplesFromDigits();
+                app.taps[i].PushToMTD(i);
+            }
+            app.statusMsg = "Tap Tempo: " + std::to_string(bpm) + " BPM";
+        }
+    } else {
+        app.statusMsg = "Tap Tempo: keep tapping...";
+    }
+}
+
+    void ApplyPingPongMatrix(AppState& app, float feedback, float wetLevel, bool stereoInputSum) {
     int inL  = mtd->ChannelID(0);
     int inR  = mtd->ChannelID(1);
     int outL = mtd->ChannelID(0);
@@ -56,6 +89,11 @@ void ApplyPingPongMatrix(AppState& app, float feedback, float wetLevel, bool ste
     mtd->SetGain(outR, inR, 1.0f);
     mtd->SetGain(outL, master, 1.0f);
     mtd->SetGain(outR, master, 1.0f);
+    for (int t = 0; t < 6; t++) {
+        app.taps[t].muted = false;
+        app.taps[t].soloed = false;
+        app.taps[t].hasSavedOut = false;
+    }
 
     app.statusMsg = "Applied 6-Tap Stereo Ping-Pong";
 }
@@ -133,11 +171,39 @@ void DrawMixerPanel(const char* title, int mixerID) {
     ImGui::Columns(1);
     ImGui::EndChild();
 }
-void DrawTapPanel(const char* title, int tapID, TapUIState& state) {
+void DrawTapPanel(const char* title, int tapID, TapUIState& state, AppState& app) {
     ImGui::BeginChild(title, ImVec2(245, 195), true);
     ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.22f, 1.0f), "%s", title);
     ImGui::SameLine();
     ImGui::TextDisabled("(%.1f ms)", (state.samples / 48000.0f) * 1000.0f);
+
+    // Right-aligned Mute (M) and Solo (S) buttons in the Tap header
+    ImGui::SameLine(ImGui::GetWindowWidth() - 56.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4, 1));
+
+        bool wasMuted = state.muted;
+    if (wasMuted) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.82f, 0.22f, 0.22f, 1.0f));
+    if (ImGui::Button("M", ImVec2(20, 0))) {
+        state.muted = !state.muted;
+        app.ApplyMuteSoloState();
+    }
+    if (wasMuted) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mute Tap %d Output", tapID + 1);
+
+    ImGui::SameLine(0, 4);
+    bool wasSoloed = state.soloed;
+    if (wasSoloed) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.92f, 0.68f, 0.15f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.10f, 0.10f, 0.12f, 1.0f));
+    }
+    if (ImGui::Button("S", ImVec2(20, 0))) {
+        state.soloed = !state.soloed;
+        app.ApplyMuteSoloState();
+    }
+    if (wasSoloed) ImGui::PopStyleColor(2);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Solo Tap %d Output", tapID + 1);
+
+    ImGui::PopStyleVar();
     ImGui::Separator();
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4, 4));
@@ -167,12 +233,6 @@ void DrawTapPanel(const char* title, int tapID, TapUIState& state) {
     }
     ImGui::PopStyleVar();
 
-    ImGui::SetNextItemWidth(140.0f);
-    if (ImGui::InputInt("Samples", &state.samples, 10, 480)) {
-        state.samples = std::max(1, state.samples);
-        state.SyncFromSamples();
-        state.PushToMTD(tapID);
-    }
         ImGui::SetNextItemWidth(125.0f);
     if (ImGui::InputInt("##samples", &state.samples, 10, 480)) {
         state.samples = std::max(1, state.samples);
@@ -277,6 +337,10 @@ void run_gui(void) {
             if (event.type == SDL_QUIT) done = true;
             if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
                 event.window.windowID == SDL_GetWindowID(window)) done = true;
+            if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+                event.key.keysym.sym == SDLK_t && !ImGui::GetIO().WantTextInput) {
+                RegisterTapTempo(app);
+             }
         }
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -320,7 +384,14 @@ void run_gui(void) {
         }
         ImGui::EndDisabled();
 
-                ImGui::SameLine(0, 18);
+        ImGui::SameLine(0, 6);
+        if (ImGui::Button("Tap")) {
+        RegisterTapTempo(app);
+        }
+        if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Tap Tempo (or press 'T' key)");
+        }
+        ImGui::SameLine(0, 18);
         static float hpHz = 20.0f;
         static float lpHz = 20000.0f;
         bool filterChanged = false;
@@ -375,7 +446,7 @@ void run_gui(void) {
                     if (col == 1) ImGui::SameLine(0, 14);
                     DrawMixerPanel(mixerNames[row][col], mixerIDs[row][col]);
                     ImGui::SameLine(0, 6);
-                    DrawTapPanel(tapNames[row][col], tapIDs[row][col], app.taps[tapIDs[row][col]]);
+                    DrawTapPanel(tapNames[row][col], tapIDs[row][col], app.taps[tapIDs[row][col]], app);
                 }
                                     } else {
                 DrawMixerPanel(mixerNames[3][0], mixerIDs[3][0]);

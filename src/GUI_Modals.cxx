@@ -32,7 +32,6 @@ void ComputeIR(AppState& app) {
     app.irMtd = new MTD<float, short>(reqBufSize, 2, 6);
     app.irMtd->SetFilterCutoffs(mtd->GetHPCutoff(), mtd->GetLPCutoff());
 
-
     // Copy 8x9 gain matrix
     for (int j = 0; j < 8; j++) {
         for (int i = 0; i < 9; i++) {
