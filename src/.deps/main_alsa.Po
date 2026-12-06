@@ -1,0 +1,8 @@
+main_alsa.o: main_alsa.cxx /usr/include/stdc-predef.h MTDdecl.hxx \
+ MTDBase.hxx
+
+/usr/include/stdc-predef.h:
+
+MTDdecl.hxx:
+
+MTDBase.hxx:

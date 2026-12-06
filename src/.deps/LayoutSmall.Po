@@ -1,0 +1,10 @@
+LayoutSmall.o: LayoutSmall.cxx /usr/include/stdc-predef.h Layout.hxx \
+ LayoutDefines.hxx LayoutSet.cxx
+
+/usr/include/stdc-predef.h:
+
+Layout.hxx:
+
+LayoutDefines.hxx:
+
+LayoutSet.cxx:

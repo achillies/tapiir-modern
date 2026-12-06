@@ -1,0 +1,8 @@
+main_jack.o: main_jack.cxx /usr/include/stdc-predef.h MTDdecl.hxx \
+ MTDBase.hxx
+
+/usr/include/stdc-predef.h:
+
+MTDdecl.hxx:
+
+MTDBase.hxx:
