@@ -363,32 +363,55 @@ void run_gui(void) {
             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-        if (ImGui::Button("Load Preset")) { ScanDirectory(app); app.fileModalIsSave = false; app.showFileModal = true; }
-        ImGui::SameLine(0, 12);
-        if (ImGui::Button("Reload") && !app.currentFile.empty() && load_mtd((char*)app.currentFile.c_str()) == 0) {
-            app.RefreshAllFromMTD(); app.statusMsg = "Reloaded: " + app.currentFile;
+                // 1. Compact File Menu + Quick Preset Switcher
+        if (ImGui::Button("Presets")) {
+            ImGui::OpenPopup("FileMenuPopup");
         }
-        ImGui::SameLine(0, 18);
-        if (ImGui::Button("Save Preset")) {
-            if (!app.currentFile.empty()) { save_mtd((char*)app.currentFile.c_str()); app.statusMsg = "Saved: " + app.currentFile; }
-            else { ScanDirectory(app); app.fileModalIsSave = true; app.showFileModal = true; }
+        if (ImGui::BeginPopup("FileMenuPopup")) {
+            if (ImGui::MenuItem("Load Preset...")) {
+                ScanDirectory(app);
+                app.fileModalIsSave = false;
+                app.showFileModal = true;
+            }
+            if (ImGui::MenuItem("Reload Current", nullptr, false, !app.currentFile.empty())) {
+                if (load_mtd((char*)app.currentFile.c_str()) == 0) {
+                    app.RefreshAllFromMTD();
+                    app.statusMsg = "Reloaded: " + std::filesystem::path(app.currentFile).filename().string();
+                }
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Save", nullptr, false, !app.currentFile.empty())) {
+                save_mtd((char*)app.currentFile.c_str());
+                app.statusMsg = "Saved: " + std::filesystem::path(app.currentFile).filename().string();
+            }
+            if (ImGui::MenuItem("Save As...")) {
+                ScanDirectory(app);
+                app.fileModalIsSave = true;
+                app.showFileModal = true;
+            }
+            ImGui::EndPopup();
         }
-        ImGui::SameLine(0, 12);
-        if (ImGui::Button("Save As...")) { ScanDirectory(app); app.fileModalIsSave = true; app.showFileModal = true; }
 
-        ImGui::SameLine(0, 50);
+        ImGui::SameLine(0, 14);
+        DrawPresetQuickCombo(app, 175.0f);
+
+        // 2. Tempo & Subdivision Group
+        ImGui::SameLine(0, 14);
+        ImGui::TextDisabled("|");
+        ImGui::SameLine(0, 14);
+
         if (ImGui::Checkbox("BPM", &usebpm)) {
             for (int i = 0; i < 6; i++) app.taps[i].SyncFromSamples();
         }
-        ImGui::SameLine();
+        ImGui::SameLine(0, 6);
         ImGui::BeginDisabled(!usebpm);
-        ImGui::SetNextItemWidth(95);
+        ImGui::SetNextItemWidth(110);
         if (ImGui::InputInt("##bpm", &bpm, 1, 10)) {
             bpm = std::clamp(bpm, 20, 400);
             for (int i = 0; i < 6; i++) { app.taps[i].CalcSamplesFromDigits(); app.taps[i].PushToMTD(i); }
         }
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(85);
+        ImGui::SameLine(0, 6);
+        ImGui::SetNextItemWidth(76);
         if (ImGui::InputInt("DIV", &division2, 1, 2)) {
             division2 = std::clamp(division2, 1, 32);
             for (int i = 0; i < 6; i++) { app.taps[i].CalcSamplesFromDigits(); app.taps[i].PushToMTD(i); }
@@ -402,14 +425,19 @@ void run_gui(void) {
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Tap Tempo (or press 'T' key)");
         }
-        ImGui::SameLine(0, 18);
+
+        // 3. Feedback Tape Filtering Group
+        ImGui::SameLine(0, 14);
+        ImGui::TextDisabled("|");
+        ImGui::SameLine(0, 14);
+
         static float hpHz = 20.0f;
         static float lpHz = 20000.0f;
         bool filterChanged = false;
 
         ImGui::TextDisabled("HPF");
         ImGui::SameLine(0, 4);
-        ImGui::SetNextItemWidth(95);
+        ImGui::SetNextItemWidth(90);
         if (ImGui::SliderFloat("##hpf", &hpHz, 20.0f, 2000.0f, hpHz <= 25.0f ? "Off" : "%.0f Hz", ImGuiSliderFlags_Logarithmic)) {
             filterChanged = true;
         }
@@ -421,7 +449,7 @@ void run_gui(void) {
         ImGui::SameLine(0, 10);
         ImGui::TextDisabled("LPF");
         ImGui::SameLine(0, 4);
-        ImGui::SetNextItemWidth(105);
+        ImGui::SetNextItemWidth(100);
         if (ImGui::SliderFloat("##lpf", &lpHz, 400.0f, 20000.0f, lpHz >= 19500.0f ? "Off" : "%.0f Hz", ImGuiSliderFlags_Logarithmic)) {
             filterChanged = true;
         }
@@ -442,8 +470,13 @@ void run_gui(void) {
             mtd->SetFilterCutoffs(hpHz, lpHz);
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 240);
-        ImGui::TextDisabled("%s", app.statusMsg.c_str());
+        // 4. Right-Aligned Status Readout (automatically hides if window is narrowed)
+        float statusW = ImGui::CalcTextSize(app.statusMsg.c_str()).x;
+        float rightEdge = ImGui::GetWindowContentRegionMax().x;
+        if (rightEdge - statusW > ImGui::GetItemRectMax().x + 16.0f) {
+            ImGui::SameLine(rightEdge - statusW);
+            ImGui::TextDisabled("%s", app.statusMsg.c_str());
+        }
         ImGui::Separator();
 
         const char* mixerNames[4][2] = {{"Tap 1 Input Mixer", "Tap 4 Input Mixer"}, {"Tap 2 Input Mixer", "Tap 5 Input Mixer"}, {"Tap 3 Input Mixer", "Tap 6 Input Mixer"}, {"Left Output Mixer", "Right Output Mixer"}};

@@ -184,6 +184,7 @@ struct AppState {
 };
 
 void ScanDirectory(AppState& app);
+void DrawPresetQuickCombo(AppState& app, float comboWidth = 175.0f);
 void DrawIRWindow(AppState& app);
 void DrawDiagramWindow(AppState& app);
 void DrawFileModal(AppState& app);

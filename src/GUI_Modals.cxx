@@ -581,30 +581,52 @@ void DrawDiagramWindow(AppState& app) {
     auto& view = app.diagramView;
     if (ImGui::Begin("Signal Flow Diagram (Live)", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize)) {
-        if (ImGui::RadioButton("Compact Bus", view.mode == DiagramMode::CompactBus))
-            view.mode = DiagramMode::CompactBus;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Classic Schematic", view.mode == DiagramMode::ClassicSchematic))
-            view.mode = DiagramMode::ClassicSchematic;
-        ImGui::SameLine();
-        if (ImGui::RadioButton("Interactive Patch", view.mode == DiagramMode::InteractivePatch))
-            view.mode = DiagramMode::InteractivePatch;
-
-        if (view.mode != DiagramMode::CompactBus) {
-            ImGui::SameLine(0.0f, 20.0f);
-            ImGui::Checkbox("Active Only", &view.activeOnly);
-            ImGui::SameLine();
-            ImGui::Checkbox("Gain Labels", &view.showGainLabels);
-            ImGui::SameLine();
-            ImGui::Checkbox("Bridge Arcs", &view.showBridgeArcs);
+                // 1. View Mode Dropdown
+        const char* modeNames[] = { "Compact Bus", "Classic Schematic", "Interactive Patch" };
+        int currentMode = (int)view.mode;
+        ImGui::SetNextItemWidth(155.0f);
+        if (ImGui::Combo("##DiagramViewMode", &currentMode, modeNames, 3)) {
+            view.mode = (DiagramMode)currentMode;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Switch Signal Flow Visualization Mode");
         }
 
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 210.0f);
-        ImGui::TextColored(ImVec4(0.22f, 0.78f, 0.94f, 1.0f), "+Phase/L");
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.96f, 0.65f, 0.22f, 1.0f), "-Phase/R");
-        ImGui::SameLine();
-        ImGui::TextDisabled("(x)Mul (+)Sum");
+        // 2. Quick Preset Switcher (< [Preset] >)
+        ImGui::SameLine(0.0f, 10.0f);
+        DrawPresetQuickCombo(app, 165.0f);
+
+        // 3. Schematic Display Options Popup
+        if (view.mode != DiagramMode::CompactBus) {
+            ImGui::SameLine(0.0f, 10.0f);
+            if (ImGui::Button("Options")) {
+                ImGui::OpenPopup("DiagramOptionsPopup");
+            }
+            if (ImGui::BeginPopup("DiagramOptionsPopup")) {
+                ImGui::TextColored(ImVec4(0.30f, 0.80f, 0.95f, 1.0f), "Schematic Display");
+                ImGui::Separator();
+                ImGui::Checkbox("Active Routes Only (Hide 0.00)", &view.activeOnly);
+                ImGui::Checkbox("Show Gain Labels (+/-)", &view.showGainLabels);
+                ImGui::Checkbox("Classic Wire Bridge Arcs", &view.showBridgeArcs);
+                ImGui::EndPopup();
+            }
+        }
+
+        // 4. Right-Aligned Legend (auto-hides if window is resized narrow)
+        const char* leg1 = "+Phase/L";
+        const char* leg2 = "-Phase/R";
+        const char* leg3 = "(x)Mul (+)Sum";
+        float legW = ImGui::CalcTextSize(leg1).x + ImGui::CalcTextSize(leg2).x + ImGui::CalcTextSize(leg3).x + 24.0f;
+        float rightEdge = ImGui::GetWindowContentRegionMax().x;
+
+        if (rightEdge - legW > ImGui::GetItemRectMax().x + 16.0f) {
+            ImGui::SameLine(rightEdge - legW);
+            ImGui::TextColored(ImVec4(0.22f, 0.78f, 0.94f, 1.0f), "%s", leg1);
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextColored(ImVec4(0.96f, 0.65f, 0.22f, 1.0f), "%s", leg2);
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextDisabled("%s", leg3);
+        }
         ImGui::Separator();
 
         if (view.mode == DiagramMode::CompactBus) {
@@ -658,6 +680,102 @@ void ScanDirectory(AppState& app) {
     }
     std::sort(app.dirSubFolders.begin(), app.dirSubFolders.end());
     std::sort(app.dirMtdFiles.begin(), app.dirMtdFiles.end());
+}
+
+void DrawPresetQuickCombo(AppState& app, float comboWidth) {
+    static bool scannedOnce = false;
+    if (!scannedOnce) {
+        ScanDirectory(app);
+        // If current folder has no .mtd files, auto-check examples/ or system presets
+        if (app.dirMtdFiles.empty()) {
+            namespace fs = std::filesystem;
+            std::error_code ec;
+            fs::path candidates[] = {
+                app.launchDir / "examples",
+                app.launchDir.parent_path() / "examples",
+                fs::path("/usr/local/share/tapiir")
+            };
+            for (const auto& dir : candidates) {
+                if (fs::exists(dir, ec) && fs::is_directory(dir, ec)) {
+                    app.currentDir = fs::canonical(dir, ec);
+                    ScanDirectory(app);
+                    if (!app.dirMtdFiles.empty()) break;
+                }
+            }
+        }
+        scannedOnce = true;
+    }
+
+    // Find current preset index in app.dirMtdFiles
+    int curIdx = -1;
+    std::string curName = app.currentFile.empty()
+        ? ""
+        : std::filesystem::path(app.currentFile).filename().string();
+    for (int i = 0; i < (int)app.dirMtdFiles.size(); ++i) {
+        if (app.dirMtdFiles[i] == curName) {
+            curIdx = i;
+            break;
+        }
+    }
+
+    auto loadByIndex = [&](int idx) {
+        if (app.dirMtdFiles.empty()) return;
+        int n = (int)app.dirMtdFiles.size();
+        int wrapped = ((idx % n) + n) % n;
+        const std::string& fname = app.dirMtdFiles[wrapped];
+        std::string pathStr = (app.currentDir / fname).string();
+        if (load_mtd((char*)pathStr.c_str()) == 0) {
+            app.currentFile = pathStr;
+            app.RefreshAllFromMTD();
+            app.statusMsg = "Loaded: " + fname;
+        } else {
+            app.statusMsg = "Error loading: " + fname;
+        }
+    };
+
+    ImGui::PushID("PresetQuickBar");
+    ImGui::BeginDisabled(app.dirMtdFiles.empty());
+
+    // Previous (<) button
+    if (ImGui::Button("<", ImVec2(24, 0))) {
+        loadByIndex(curIdx <= 0 ? (int)app.dirMtdFiles.size() - 1 : curIdx - 1);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous Preset");
+
+    ImGui::SameLine(0, 4);
+
+    // Dropdown Combo
+    const char* preview = curName.empty() ? "Quick Preset..." : curName.c_str();
+    ImGui::SetNextItemWidth(comboWidth);
+    if (ImGui::BeginCombo("##PresetCombo", preview)) {
+        if (ImGui::Selectable("[Refresh Folder]", false)) {
+            ScanDirectory(app);
+        }
+        ImGui::Separator();
+
+        for (int i = 0; i < (int)app.dirMtdFiles.size(); ++i) {
+            bool isSelected = (i == curIdx);
+            if (ImGui::Selectable(app.dirMtdFiles[i].c_str(), isSelected)) {
+                loadByIndex(i);
+            }
+            if (isSelected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Quick-Load .mtd Preset (%zu available)", app.dirMtdFiles.size());
+    }
+
+    ImGui::SameLine(0, 4);
+
+    // Next (>) button
+    if (ImGui::Button(">", ImVec2(24, 0))) {
+        loadByIndex(curIdx < 0 ? 0 : curIdx + 1);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Next Preset");
+
+    ImGui::EndDisabled();
+    ImGui::PopID();
 }
 
 void DrawFileModal(AppState& app) {
