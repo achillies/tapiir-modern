@@ -120,8 +120,8 @@ struct AppState {
     std::vector<std::string> dirSubFolders;
     std::vector<std::string> dirMtdFiles;
 
-    bool showIRModal = false;
-    bool showDiagramModal = false;
+    bool showIRWindow = false;
+    bool showDiagramWindow = false;
     bool showFileModal = false;
     bool fileModalIsSave = false;
     std::string statusMsg = "Ready";
@@ -168,8 +168,8 @@ struct AppState {
 };
 
 void ScanDirectory(AppState& app);
-void DrawIRModal(AppState& app);
-void DrawDiagramModal(AppState& app);
+void DrawIRWindow(AppState& app);
+void DrawDiagramWindow(AppState& app);
 void DrawFileModal(AppState& app);
 void ComputeIR(AppState& app);
 GLuint CreateOriginalTapirTexture();

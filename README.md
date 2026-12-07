@@ -30,6 +30,9 @@ A modernized **Dear ImGui + SDL2 + OpenGL3** port of **Tapiir** (`v0.7.3`), the 
 - **Tap Tempo (Tap Button + T Key Hotkey)** Added RegisterTapTempo(AppState& app) using a 5-tap (4-interval) rolling average via SDL_GetTicks64() with an automatic 2-second inactivity reset.
 	• Automatically enables BPM sync and recalculates all 6 taps' sample lengths on the second tap.
 	• Added a Tap button next to DIV on the top toolbar and bound the T key (when no text input is active).
+- **Standalone Live Visualizer Windows** Converted both Impulse Response (Show IR) and Signal Flow Diagram (Diagram) from blocking modals into independent native SDL2/OpenGL3 desktop windows (TAPIIR - Live Stereo Impulse Response and TAPIIR - Live Signal Flow Diagram), each with its own ImGuiContext so they run side-by-side in real time alongside the main workspace.
+• Added dirty-flag recalculation to DrawIRWindow so the stereo IR scope updates live at 60 FPS whenever parameters change without wasting CPU when idle.
+• Added responsive horizontal scaling and live Mute (M) indicators to DrawDiagramWindow.
 ## Dependencies (Debian / Ubuntu)
 ```bash
 sudo apt update

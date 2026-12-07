@@ -296,16 +296,22 @@ void run_gui(void) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-    SDL_Window* window = SDL_CreateWindow("TAPIIR - Real-Time Multitap Delay",
+        SDL_Window* window = SDL_CreateWindow("TAPIIR - Real-Time Multitap Delay",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1340, 880,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    SDL_Window* irWindow = nullptr;
+    ImGuiContext* irCtx = nullptr;
+    SDL_Window* diagramWindow = nullptr;
+    ImGuiContext* diagramCtx = nullptr;
+
     SDL_GLContext gl_context = SDL_GL_CreateContext(window);
     SDL_GL_MakeCurrent(window, gl_context);
     SDL_GL_SetSwapInterval(1);
 
     IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
+    ImGuiContext* mainCtx = ImGui::CreateContext();
     ApplyModernAudioStyle();
+
     {
         const char* fontPaths[] = {
             "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
@@ -332,16 +338,29 @@ void run_gui(void) {
     bool done = false;
     while (!done) {
         SDL_Event event;
-        while (SDL_PollEvent(&event)) {
+                while (SDL_PollEvent(&event)) {
+            if (irWindow && irCtx && event.window.windowID == SDL_GetWindowID(irWindow))
+                ImGui::SetCurrentContext(irCtx);
+            else if (diagramWindow && diagramCtx && event.window.windowID == SDL_GetWindowID(diagramWindow))
+                ImGui::SetCurrentContext(diagramCtx);
+            else
+                ImGui::SetCurrentContext(mainCtx);
+
             ImGui_ImplSDL2_ProcessEvent(&event);
+
             if (event.type == SDL_QUIT) done = true;
-            if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
-                event.window.windowID == SDL_GetWindowID(window)) done = true;
+            if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE) {
+                if (event.window.windowID == SDL_GetWindowID(window)) done = true;
+                else if (irWindow && event.window.windowID == SDL_GetWindowID(irWindow)) app.showIRWindow = false;
+                else if (diagramWindow && event.window.windowID == SDL_GetWindowID(diagramWindow)) app.showDiagramWindow = false;
+            }
             if (event.type == SDL_KEYDOWN && !event.key.repeat &&
                 event.key.keysym.sym == SDLK_t && !ImGui::GetIO().WantTextInput) {
                 RegisterTapTempo(app);
-             }
+            }
         }
+        ImGui::SetCurrentContext(mainCtx);
+
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
@@ -350,7 +369,9 @@ void run_gui(void) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(vp->WorkPos);
         ImGui::SetNextWindowSize(vp->WorkSize);
-        ImGui::Begin("TapiirWorkspace", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+        ImGui::Begin("TapiirWorkspace", nullptr,
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
         if (ImGui::Button("Load Preset")) { ScanDirectory(app); app.fileModalIsSave = false; app.showFileModal = true; }
         ImGui::SameLine(0, 12);
@@ -466,15 +487,14 @@ void run_gui(void) {
                 }
 
                 if (ImGui::Button("Show IR", ImVec2(88, 28))) {
-                    ComputeIR(app);
-                    app.showIRModal = true;
+                    app.showIRWindow = !app.showIRWindow;
                 }
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("View Live Stereo Impulse Response");
                 }
 
                 if (ImGui::Button("Diagram", ImVec2(88, 28))) {
-                    app.showDiagramModal = true;
+                    app.showDiagramWindow = !app.showDiagramWindow;
                 }
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("View Signal Flow & Panning Diagram");
@@ -511,9 +531,6 @@ void run_gui(void) {
 
         }
 
-        DrawIRModal(app);
-        DrawDiagramModal(app);
-        
         DrawFileModal(app);
 
         ImGui::End();
@@ -524,12 +541,123 @@ void run_gui(void) {
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window);
+                     if (app.showIRWindow) {
+            if (!irWindow) {
+                irWindow = SDL_CreateWindow("TAPIIR - Live Stereo Impulse Response",
+                    SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 640, 420,
+                    SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+                SDL_GL_MakeCurrent(irWindow, gl_context);
+                irCtx = ImGui::CreateContext(ImGui::GetIO().Fonts);
+                ImGui::SetCurrentContext(irCtx);
+                ApplyModernAudioStyle();
+                ImGui_ImplSDL2_InitForOpenGL(irWindow, gl_context);
+                ImGui_ImplOpenGL3_Init("#version 130");
+            }
+            SDL_GL_MakeCurrent(irWindow, gl_context);
+            ImGui::SetCurrentContext(irCtx);
+            int irW = 640, irH = 420;
+            SDL_GetWindowSize(irWindow, &irW, &irH);
+
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplSDL2_NewFrame();
+            ImGui::NewFrame();
+
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2((float)irW, (float)irH));
+            DrawIRWindow(app);
+
+            ImGui::Render();
+            glViewport(0, 0, irW, irH);
+            glClearColor(0.08f, 0.09f, 0.11f, 1.00f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            SDL_GL_SwapWindow(irWindow);
+
+            ImGui::SetCurrentContext(mainCtx);
+            SDL_GL_MakeCurrent(window, gl_context);
+        } else if (irWindow) {
+            SDL_GL_MakeCurrent(irWindow, gl_context);
+            ImGui::SetCurrentContext(irCtx);
+            ImGui_ImplOpenGL3_Shutdown();
+            ImGui_ImplSDL2_Shutdown();
+            ImGui::DestroyContext(irCtx);
+            irCtx = nullptr;
+            SDL_DestroyWindow(irWindow);
+            irWindow = nullptr;
+            ImGui::SetCurrentContext(mainCtx);
+            SDL_GL_MakeCurrent(window, gl_context);
+        }
+
+                 if (app.showDiagramWindow) {
+            if (!diagramWindow) {
+                diagramWindow = SDL_CreateWindow("TAPIIR - Live Signal Flow Diagram",
+                    SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 660, 380,
+                    SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+                SDL_GL_MakeCurrent(diagramWindow, gl_context);
+                diagramCtx = ImGui::CreateContext(ImGui::GetIO().Fonts);
+                ImGui::SetCurrentContext(diagramCtx);
+                ApplyModernAudioStyle();
+                ImGui_ImplSDL2_InitForOpenGL(diagramWindow, gl_context);
+                ImGui_ImplOpenGL3_Init("#version 130");
+            }
+            SDL_GL_MakeCurrent(diagramWindow, gl_context);
+            ImGui::SetCurrentContext(diagramCtx);
+            int dgW = 660, dgH = 380;
+            SDL_GetWindowSize(diagramWindow, &dgW, &dgH);
+
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplSDL2_NewFrame();
+            ImGui::NewFrame();
+
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2((float)dgW, (float)dgH));
+            DrawDiagramWindow(app);
+
+            ImGui::Render();
+            glViewport(0, 0, dgW, dgH);
+            glClearColor(0.08f, 0.09f, 0.11f, 1.00f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            SDL_GL_SwapWindow(diagramWindow);
+
+            ImGui::SetCurrentContext(mainCtx);
+            SDL_GL_MakeCurrent(window, gl_context);
+        } else if (diagramWindow) {
+            SDL_GL_MakeCurrent(diagramWindow, gl_context);
+            ImGui::SetCurrentContext(diagramCtx);
+            ImGui_ImplOpenGL3_Shutdown();
+            ImGui_ImplSDL2_Shutdown();
+            ImGui::DestroyContext(diagramCtx);
+            diagramCtx = nullptr;
+            SDL_DestroyWindow(diagramWindow);
+            diagramWindow = nullptr;
+            ImGui::SetCurrentContext(mainCtx);
+            SDL_GL_MakeCurrent(window, gl_context);
+        }
     }
 
     delete app.irMtd;
+    if (irWindow) {
+        SDL_GL_MakeCurrent(irWindow, gl_context);
+        ImGui::SetCurrentContext(irCtx);
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplSDL2_Shutdown();
+        ImGui::DestroyContext(irCtx);
+        SDL_DestroyWindow(irWindow);
+    }
+    if (diagramWindow) {
+        SDL_GL_MakeCurrent(diagramWindow, gl_context);
+        ImGui::SetCurrentContext(diagramCtx);
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplSDL2_Shutdown();
+        ImGui::DestroyContext(diagramCtx);
+        SDL_DestroyWindow(diagramWindow);
+    }
+    SDL_GL_MakeCurrent(window, gl_context);
+    ImGui::SetCurrentContext(mainCtx);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
-    ImGui::DestroyContext();
+    ImGui::DestroyContext(mainCtx);
     SDL_GL_DeleteContext(gl_context);
     SDL_DestroyWindow(window);
     SDL_Quit();
