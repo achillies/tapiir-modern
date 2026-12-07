@@ -111,6 +111,21 @@ struct TapUIState {
     }
 };
 
+enum class DiagramMode {
+    CompactBus = 0,       // Mode 1: Original 8x9 Bus Matrix overview
+    ClassicSchematic = 1, // Mode 2: 2002 Tapiir schematic (mixers, z^-p, bridge arcs)
+    InteractivePatch = 2  // Mode 3: Full schematic + hover isolation & click-to-edit
+};
+
+struct DiagramViewState {
+    DiagramMode mode     = DiagramMode::InteractivePatch;
+    bool activeOnly      = true;  // Hide 0.00 gain connections
+    bool showGainLabels  = false; // Show numeric gain values next to active nodes
+    bool showBridgeArcs  = true;  // Draw classic semicircular wire-jump arcs
+    int  hoveredTap      = -1;    // 0..5 = Tap 1..6, -1 = none
+    bool windowNeedsSize = true;  // Resize window smoothly when switching modes
+};
+
 struct AppState {
     TapUIState taps[6];
     std::string currentFile;
@@ -129,6 +144,7 @@ struct AppState {
     short irOutBuffer[1024] = {0};
     MTD<float, short>* irMtd = nullptr;
     GLuint tapirTex = 0;
+    DiagramViewState diagramView;
 
     void RefreshAllFromMTD() {
         for (int i = 0; i < 6; i++) {

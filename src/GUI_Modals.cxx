@@ -148,97 +148,495 @@ void DrawIRWindow(AppState& app) {
     ImGui::End();
 }
 
+namespace {
+
+struct SchematicLayout {
+    ImVec2 origin;
+    float W, H;
+    float xInLabel, xRailL, xRailR, xFbBusBase;
+    float xTapMixL, xTapMixR, xDelayL, xDelayR, xTapOutBus;
+    float xOutMixL, xOutMixR, xOutEnd;
+    float yInL, yInR, yBottomFb, topMargin, rowH;
+    std::vector<float> vertRails;
+};
+
+SchematicLayout BuildSchematicLayout(ImVec2 origin, ImVec2 avail) {
+    SchematicLayout L;
+    L.origin     = origin;
+    L.W          = std::max(avail.x, 1020.0f);
+    L.H          = std::max(avail.y, 600.0f);
+    L.xInLabel   = origin.x + 14.0f;
+    L.xRailL     = origin.x + 92.0f;
+    L.xRailR     = origin.x + 112.0f;
+    L.xFbBusBase = origin.x + 138.0f;
+    L.xTapMixL   = origin.x + 235.0f;
+    L.xTapMixR   = origin.x + 395.0f;
+    L.xDelayL    = origin.x + 415.0f;
+    L.xDelayR    = origin.x + 585.0f;
+    L.xTapOutBus = origin.x + 605.0f;
+    L.xOutMixL   = origin.x + 690.0f;
+    L.xOutMixR   = origin.x + 865.0f;
+    L.xOutEnd    = origin.x + L.W - 18.0f;
+
+    L.yInL       = origin.y + 22.0f;
+    L.yInR       = origin.y + 42.0f;
+    L.yBottomFb  = origin.y + L.H - 16.0f;
+    L.topMargin  = origin.y + 62.0f;
+    L.rowH       = (L.H - 96.0f) / 6.0f;
+
+    L.vertRails = { L.xRailL, L.xRailR };
+    for (int t = 0; t < 6; ++t) {
+        L.vertRails.push_back(L.xFbBusBase + t * 12.0f);
+        L.vertRails.push_back(L.xTapOutBus + t * 10.0f);
+    }
+    return L;
+}
+
+void DrawOperatorNode(ImDrawList* dl, ImVec2 c, float r, bool isMul, ImU32 stroke, ImU32 fill) {
+    dl->AddCircleFilled(c, r, fill, 20);
+    dl->AddCircle(c, r, stroke, 20, 1.4f);
+    float d = r * 0.60f;
+    if (isMul) {
+        dl->AddLine({c.x - d, c.y - d}, {c.x + d, c.y + d}, stroke, 1.4f);
+        dl->AddLine({c.x - d, c.y + d}, {c.x + d, c.y - d}, stroke, 1.4f);
+    } else {
+        dl->AddLine({c.x - d, c.y}, {c.x + d, c.y}, stroke, 1.4f);
+        dl->AddLine({c.x, c.y - d}, {c.x, c.y + d}, stroke, 1.4f);
+    }
+}
+
+void DrawDottedBox(ImDrawList* dl, ImVec2 pMin, ImVec2 pMax, ImU32 col) {
+    const float step = 4.0f;
+    for (float x = pMin.x; x < pMax.x; x += step * 2.0f) {
+        dl->AddLine({x, pMin.y}, {std::min(x + step, pMax.x), pMin.y}, col, 1.0f);
+        dl->AddLine({x, pMax.y}, {std::min(x + step, pMax.x), pMax.y}, col, 1.0f);
+    }
+    for (float y = pMin.y; y < pMax.y; y += step * 2.0f) {
+        dl->AddLine({pMin.x, y}, {pMin.x, std::min(y + step, pMax.y)}, col, 1.0f);
+        dl->AddLine({pMax.x, y}, {pMax.x, std::min(y + step, pMax.y)}, col, 1.0f);
+    }
+}
+
+void DrawSchematicWire(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float jogX,
+                       float gain, bool dimmed, bool bridgeArcs,
+                       const std::vector<float>& vertRails) {
+    float mag = std::fabs(gain);
+    if (mag < 0.0001f) return;
+
+    float thick = 1.1f + std::min(mag, 1.0f) * 2.1f;
+    int alpha = dimmed ? 38 : 225;
+    ImU32 col = (gain >= 0.0f) ? IM_COL32(56, 200, 240, alpha) : IM_COL32(245, 165, 55, alpha);
+
+    dl->AddLine(p0, {jogX, p0.y}, col, thick);
+    dl->AddLine({jogX, p0.y}, {jogX, p1.y}, col, thick);
+
+    float x0 = std::min(jogX, p1.x);
+    float x1 = std::max(jogX, p1.x);
+    float curX = x0;
+    const float arcR = 4.5f;
+
+    if (bridgeArcs && !dimmed) {
+        for (float rx : vertRails) {
+            if (rx > curX + arcR + 1.5f && rx < x1 - arcR - 1.5f) {
+                dl->AddLine({curX, p1.y}, {rx - arcR, p1.y}, col, thick);
+                dl->PathArcTo({rx, p1.y}, arcR, 3.1415926f, 6.2831853f, 10);
+                dl->PathStroke(col, 0, thick);
+                curX = rx + arcR;
+            }
+        }
+    }
+    dl->AddLine({curX, p1.y}, {x1, p1.y}, col, thick);
+}
+
+void DrawInteractiveGainPopup(AppState& app, ImVec2 pos, int dstCh, int srcCh,
+                              const char* label, bool isSavedMuteSlot, int tapIdx, bool isRight) {
+    ImGui::SetCursorScreenPos({pos.x - 8.0f, pos.y - 8.0f});
+    ImGui::PushID(dstCh * 64 + srcCh);
+    bool clicked = ImGui::InvisibleButton("##gain_node", {16.0f, 16.0f});
+
+    float curGain = isSavedMuteSlot
+        ? (isRight ? app.taps[tapIdx].savedOutR : app.taps[tapIdx].savedOutL)
+        : mtd->GetGain(dstCh, srcCh);
+
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s: %+.2f\n(Click to edit)", label, curGain);
+    if (clicked) ImGui::OpenPopup("NodeGainPopup");
+
+    if (ImGui::BeginPopup("NodeGainPopup")) {
+        ImGui::TextColored(ImVec4(0.30f, 0.80f, 0.95f, 1.0f), "%s", label);
+        float g = curGain;
+        ImGui::SetNextItemWidth(150.0f);
+        if (ImGui::SliderFloat("##val", &g, -1.0f, 1.0f, "%+.2f")) {
+            if (isSavedMuteSlot) (isRight ? app.taps[tapIdx].savedOutR : app.taps[tapIdx].savedOutL) = g;
+            else mtd->SetGain(dstCh, srcCh, g);
+        }
+        if (ImGui::Button("Zero (0.00)")) {
+            if (isSavedMuteSlot) (isRight ? app.taps[tapIdx].savedOutR : app.taps[tapIdx].savedOutL) = 0.0f;
+            else mtd->SetGain(dstCh, srcCh, 0.0f);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Invert (+/-)")) {
+            float inv = -curGain;
+            if (isSavedMuteSlot) (isRight ? app.taps[tapIdx].savedOutR : app.taps[tapIdx].savedOutL) = inv;
+            else mtd->SetGain(dstCh, srcCh, inv);
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+}
+
+void RenderCompactBusMode(AppState& app) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImVec2 sz = ImGui::GetContentRegionAvail();
+    ImDrawList* d = ImGui::GetWindowDrawList();
+
+    d->AddRectFilled(p, ImVec2(p.x + sz.x, p.y + sz.y), IM_COL32(20, 22, 27, 255), 4.0f);
+
+    float sx = std::max(0.5f, sz.x / 640.0f);
+    float midY = p.y + sz.y * 0.5f;
+
+    d->AddRectFilled(ImVec2(p.x + 25 * sx, midY - 40), ImVec2(p.x + 115 * sx, midY + 40), IM_COL32(38, 70, 90, 255), 5.0f);
+    d->AddText(ImVec2(p.x + 42 * sx, midY - 14), IM_COL32(255, 255, 255, 255), "STEREO\nINPUT");
+
+    float busX = p.x + 185 * sx;
+    d->AddLine(ImVec2(p.x + 115 * sx, midY), ImVec2(busX, midY), IM_COL32(100, 210, 240, 255), 2.0f);
+    d->AddLine(ImVec2(busX, p.y + 30), ImVec2(busX, p.y + sz.y - 30), IM_COL32(100, 210, 240, 255), 3.0f);
+    d->AddText(ImVec2(busX - 35, p.y + 10), IM_COL32(100, 210, 240, 255), "8x9 MIX MATRIX");
+
+    int outL = mtd->ChannelID(0);
+    int outR = mtd->ChannelID(1);
+    float outMasterL = mtd->GetGain(outL, mtd->OverallID());
+    float outMasterR = mtd->GetGain(outR, mtd->OverallID());
+
+    float tapLeftX  = p.x + 245 * sx;
+    float tapRightX = p.x + 415 * sx;
+    float outBoxX   = p.x + 515 * sx;
+
+    float dryL = std::fabs(mtd->GetGain(outL, mtd->ChannelID(0)) * outMasterL);
+    float dryR = std::fabs(mtd->GetGain(outR, mtd->ChannelID(1)) * outMasterR);
+    if (dryL > 0.01f) {
+        d->AddLine(ImVec2(busX, midY - 12), ImVec2(outBoxX, midY - 22), IM_COL32(56, 200, 240, 140), 1.5f);
+    }
+    if (dryR > 0.01f) {
+        d->AddLine(ImVec2(busX, midY + 12), ImVec2(outBoxX, midY + 22), IM_COL32(245, 165, 55, 140), 1.5f);
+    }
+
+    for (int i = 0; i < 6; i++) {
+        float ty = p.y + 35 + i * ((sz.y - 70) / 5.0f);
+        d->AddLine(ImVec2(busX, ty), ImVec2(tapLeftX, ty), IM_COL32(180, 180, 190, 255), 1.5f);
+
+        float pan = app.taps[i].GetPanFromMTD(i);
+        char panTag[12];
+        if (std::fabs(pan) < 0.02f) snprintf(panTag, sizeof(panTag), "C");
+        else if (pan < 0.0f) snprintf(panTag, sizeof(panTag), "L%.0f", -pan * 100.0f);
+        else snprintf(panTag, sizeof(panTag), "R%.0f", pan * 100.0f);
+
+        bool isSilenced = app.taps[i].hasSavedOut;
+        ImU32 boxFill   = isSilenced ? IM_COL32(42, 38, 36, 255) : IM_COL32(65, 52, 34, 255);
+        ImU32 boxBorder = isSilenced ? IM_COL32(130, 90, 85, 255) : IM_COL32(245, 165, 55, 255);
+
+        d->AddRectFilled(ImVec2(tapLeftX, ty - 13), ImVec2(tapRightX, ty + 13), boxFill, 4.0f);
+        d->AddRect(ImVec2(tapLeftX, ty - 13), ImVec2(tapRightX, ty + 13), boxBorder, 4.0f);
+
+        char buf[56];
+        snprintf(buf, sizeof(buf), "Tap %d (%u) [%s]%s", i + 1, mtd->delaylen[i], panTag, isSilenced ? " M" : "");
+        d->AddText(ImVec2(tapLeftX + 7, ty - 7), IM_COL32(255, 230, 190, 255), buf);
+
+        float fbX = tapRightX + (15 + i * 5) * sx;
+        d->AddLine(ImVec2(tapRightX, ty), ImVec2(fbX, ty), IM_COL32(245, 165, 55, 150), 1.5f);
+        d->AddLine(ImVec2(fbX, ty), ImVec2(fbX, p.y + sz.y - 18 - i * 2), IM_COL32(245, 165, 55, 150), 1.5f);
+        d->AddLine(ImVec2(fbX, p.y + sz.y - 18 - i * 2), ImVec2(busX, p.y + sz.y - 18 - i * 2), IM_COL32(245, 165, 55, 150), 1.5f);
+
+        float sendL = std::fabs(mtd->GetGain(outL, i) * outMasterL);
+        float sendR = std::fabs(mtd->GetGain(outR, i) * outMasterR);
+        if (sendL > 0.01f) {
+            int alphaL = (int)std::clamp(sendL * 255.0f, 70.0f, 255.0f);
+            d->AddLine(ImVec2(tapRightX, ty - 3), ImVec2(outBoxX, midY - 16), IM_COL32(56, 200, 240, alphaL), 1.5f + sendL * 1.5f);
+        }
+        if (sendR > 0.01f) {
+            int alphaR = (int)std::clamp(sendR * 255.0f, 70.0f, 255.0f);
+            d->AddLine(ImVec2(tapRightX, ty + 3), ImVec2(outBoxX, midY + 16), IM_COL32(245, 165, 55, alphaR), 1.5f + sendR * 1.5f);
+        }
+    }
+
+    d->AddRectFilled(ImVec2(outBoxX, midY - 40), ImVec2(outBoxX + 100 * sx, midY + 40), IM_COL32(38, 90, 65, 255), 5.0f);
+    d->AddText(ImVec2(outBoxX + 22 * sx, midY - 14), IM_COL32(255, 255, 255, 255), "STEREO\nOUTPUT");
+
+    d->AddText(ImVec2(p.x + sz.x - 145, p.y + 10), IM_COL32(56, 200, 240, 255), "L Out");
+    d->AddText(ImVec2(p.x + sz.x - 95, p.y + 10), IM_COL32(245, 165, 55, 255), "R Out");
+}
+int RenderSchematicTaps(ImDrawList* dl, const SchematicLayout& L, AppState& app, bool interactive) {
+    auto& view = app.diagramView;
+    int inL    = mtd->ChannelID(0);
+    int inR    = mtd->ChannelID(1);
+    int master = mtd->OverallID();
+    int srcChannels[8]      = { inL, inR, 0, 1, 2, 3, 4, 5 };
+    const char* srcNames[8] = { "Left In", "Right In", "Tap 1", "Tap 2", "Tap 3", "Tap 4", "Tap 5", "Tap 6" };
+
+    bool filterActive = (mtd->GetHPCutoff() > 25.0f) || (mtd->GetLPCutoff() < 19500.0f);
+    ImU32 colCyan  = IM_COL32(56, 200, 240, 235);
+    ImU32 colAmber = IM_COL32(245, 165, 55, 235);
+    ImU32 colText  = IM_COL32(225, 230, 240, 255);
+    ImU32 colDim   = IM_COL32(115, 122, 135, 185);
+
+    int nextHoveredTap = -1;
+    for (int t = 0; t < 6; ++t) {
+        float yTop = L.topMargin + t * L.rowH;
+        float yBot = yTop + L.rowH - 8.0f;
+        float yMid = (yTop + yBot) * 0.5f;
+
+        bool isHovered = (view.hoveredTap == t);
+        bool dimTap    = interactive && (view.hoveredTap != -1 && !isHovered);
+
+        ImU32 boxCol = isHovered ? IM_COL32(110, 220, 255, 230) : IM_COL32(105, 118, 138, 180);
+        dl->AddRectFilled({L.xTapMixL, yTop}, {L.xTapMixR, yBot}, IM_COL32(25, 29, 37, 210), 4.0f);
+        DrawDottedBox(dl, {L.xTapMixL, yTop}, {L.xTapMixR, yBot}, boxCol);
+
+        char mixLbl[32];
+        snprintf(mixLbl, sizeof(mixLbl), "tap %d input mixer", t + 1);
+        dl->AddText({L.xTapMixL + 6.0f, yTop + 2.0f}, colDim, mixLbl);
+
+        ImVec2 sumPos  = { L.xTapMixR - 54.0f, yMid + 4.0f };
+        ImVec2 gainPos = { L.xTapMixR - 20.0f, yMid + 4.0f };
+
+        for (int s = 0; s < 8; ++s) {
+            float g = mtd->GetGain(t, srcChannels[s]);
+            bool active = std::fabs(g) >= 0.0001f;
+            if (view.activeOnly && !active && !interactive) continue;
+
+            float ny = yTop + 18.0f + (s * (yBot - yTop - 24.0f) / 7.0f);
+            ImVec2 nodePos = { L.xTapMixL + 16.0f, ny };
+            float srcX = (s == 0) ? L.xRailL : ((s == 1) ? L.xRailR : (L.xFbBusBase + (s - 2) * 12.0f));
+            bool wireDim = dimTap && !(interactive && s >= 2 && view.hoveredTap == (s - 2));
+
+            if (active) {
+                DrawSchematicWire(dl, {srcX, ny}, {nodePos.x - 5.5f, ny}, srcX,
+                                  g, wireDim, view.showBridgeArcs, L.vertRails);
+                dl->AddLine({nodePos.x + 5.5f, ny}, {sumPos.x - 7.5f, sumPos.y},
+                            (g >= 0.0f ? colCyan : colAmber), 1.2f);
+            }
+            DrawOperatorNode(dl, nodePos, 5.0f, true,
+                             active ? (g >= 0.0f ? colCyan : colAmber) : colDim,
+                             IM_COL32(20, 24, 30, 255));
+
+            if (active && view.showGainLabels) {
+                char buf[16];
+                snprintf(buf, sizeof(buf), "%+.2f", g);
+                dl->AddText({nodePos.x + 8.0f, ny - 6.0f}, colText, buf);
+            }
+            if (interactive) {
+                char lbl[64];
+                snprintf(lbl, sizeof(lbl), "%s -> Tap %d", srcNames[s], t + 1);
+                DrawInteractiveGainPopup(app, nodePos, t, srcChannels[s], lbl, false, t, false);
+            }
+        }
+
+        DrawOperatorNode(dl, sumPos, 7.5f, false, colText, IM_COL32(35, 42, 54, 255));
+        dl->AddLine({sumPos.x + 7.5f, sumPos.y}, {gainPos.x - 7.5f, gainPos.y}, colText, 1.3f);
+        DrawOperatorNode(dl, gainPos, 7.5f, true,
+                         std::fabs(mtd->GetGain(t, master)) > 0.0001f ? colAmber : colDim,
+                         IM_COL32(35, 42, 54, 255));
+        if (interactive) {
+            char mLbl[64];
+            snprintf(mLbl, sizeof(mLbl), "Tap %d Master Input Gain", t + 1);
+            DrawInteractiveGainPopup(app, gainPos, t, master, mLbl, false, t, false);
+        }
+
+        dl->AddLine({gainPos.x + 7.5f, gainPos.y}, {L.xDelayL, yMid + 4.0f}, colText, 1.4f);
+
+        bool isSilenced = app.taps[t].hasSavedOut;
+        dl->AddRectFilled({L.xDelayL, yTop + 4.0f}, {L.xDelayR, yBot - 4.0f},
+                          isSilenced ? IM_COL32(45, 34, 34, 245) : IM_COL32(32, 38, 48, 245), 5.0f);
+        dl->AddRect({L.xDelayL, yTop + 4.0f}, {L.xDelayR, yBot - 4.0f},
+                    isHovered ? colCyan : (isSilenced ? IM_COL32(180, 75, 75, 230) : colAmber),
+                    5.0f, 0, isHovered ? 1.8f : 1.2f);
+
+        float pan = app.taps[t].GetPanFromMTD(t);
+        char panTag[12], titleBuf[64], subBuf[64];
+        if (std::fabs(pan) < 0.02f) snprintf(panTag, sizeof(panTag), "C");
+        else if (pan < 0.0f)        snprintf(panTag, sizeof(panTag), "L%.0f", -pan * 100.0f);
+        else                        snprintf(panTag, sizeof(panTag), "R%.0f", pan * 100.0f);
+
+        snprintf(titleBuf, sizeof(titleBuf), "tap %d [z^-p] %.1fms", t + 1, (mtd->delaylen[t] * 1000.0f) / 48000.0f);
+        snprintf(subBuf, sizeof(subBuf), "[%s] %u smp%s", panTag, mtd->delaylen[t], filterActive ? " | EQ" : "");
+        dl->AddText({L.xDelayL + 7.0f, yTop + 8.0f}, colText, titleBuf);
+        dl->AddText({L.xDelayL + 7.0f, yTop + 25.0f}, colDim, subBuf);
+
+        if (interactive) {
+            ImGui::SetCursorScreenPos({L.xDelayL, yTop + 4.0f});
+            ImGui::PushID(100 + t);
+            ImGui::InvisibleButton("##tap_hover", {L.xDelayR - L.xDelayL - 44.0f, yBot - yTop - 8.0f});
+            if (ImGui::IsItemHovered()) nextHoveredTap = t;
+
+            ImGui::SetCursorScreenPos({L.xDelayR - 42.0f, yTop + 8.0f});
+            if (ImGui::SmallButton(app.taps[t].muted ? "M*" : "M")) {
+                app.taps[t].muted = !app.taps[t].muted;
+                app.ApplyMuteSoloState();
+            }
+            ImGui::SameLine(0.0f, 2.0f);
+            if (ImGui::SmallButton(app.taps[t].soloed ? "S*" : "S")) {
+                app.taps[t].soloed = !app.taps[t].soloed;
+                app.ApplyMuteSoloState();
+            }
+            ImGui::PopID();
+        }
+
+        float xOutBus = L.xTapOutBus + t * 10.0f;
+        float xFbBus  = L.xFbBusBase + t * 12.0f;
+        float yFbLine = L.yBottomFb - t * 3.5f;
+        ImU32 tapWireCol = isHovered ? colCyan : IM_COL32(165, 185, 210, dimTap ? 45 : 195);
+
+        dl->AddLine({L.xDelayR, yMid + 4.0f}, {xOutBus, yMid + 4.0f}, tapWireCol, 1.5f);
+        dl->AddLine({xOutBus, yMid + 4.0f}, {xOutBus, yFbLine}, tapWireCol, 1.3f);
+        dl->AddLine({xOutBus, yFbLine}, {xFbBus, yFbLine}, tapWireCol, 1.3f);
+        dl->AddLine({xFbBus, yFbLine}, {xFbBus, L.topMargin + 8.0f}, tapWireCol, 1.3f);
+    }
+    return nextHoveredTap;
+}
+void RenderSchematicOutputs(ImDrawList* dl, const SchematicLayout& L, AppState& app, bool interactive) {
+    auto& view = app.diagramView;
+    int outChans[2]          = { mtd->ChannelID(0), mtd->ChannelID(1) };
+    int master               = mtd->OverallID();
+    int srcChannels[8]       = { outChans[0], outChans[1], 0, 1, 2, 3, 4, 5 };
+    const char* srcNames[8]  = { "Left In", "Right In", "Tap 1", "Tap 2", "Tap 3", "Tap 4", "Tap 5", "Tap 6" };
+    const char* outNames[2]  = { "left output mixer", "right output mixer" };
+    const char* outLabels[2] = { "left output", "right output" };
+
+    ImU32 colCyan  = IM_COL32(56, 200, 240, 235);
+    ImU32 colAmber = IM_COL32(245, 165, 55, 235);
+    ImU32 colText  = IM_COL32(225, 230, 240, 255);
+    ImU32 colDim   = IM_COL32(115, 122, 135, 185);
+
+    for (int ch = 0; ch < 2; ++ch) {
+        float yBoxTop = L.origin.y + 62.0f + ch * ((L.H - 92.0f) * 0.52f);
+        float yBoxBot = yBoxTop + (L.H - 110.0f) * 0.46f;
+        float yBoxMid = (yBoxTop + yBoxBot) * 0.5f;
+        ImU32 chCol   = (ch == 0) ? colCyan : colAmber;
+
+        dl->AddRectFilled({L.xOutMixL, yBoxTop}, {L.xOutMixR, yBoxBot}, IM_COL32(25, 29, 37, 220), 5.0f);
+        DrawDottedBox(dl, {L.xOutMixL, yBoxTop}, {L.xOutMixR, yBoxBot}, chCol);
+        dl->AddText({L.xOutMixL + 8.0f, yBoxTop + 4.0f}, chCol, outNames[ch]);
+
+        ImVec2 outSumPos  = { L.xOutMixR - 58.0f, yBoxMid };
+        ImVec2 outGainPos = { L.xOutMixR - 22.0f, yBoxMid };
+
+        for (int s = 0; s < 8; ++s) {
+            bool isTap       = (s >= 2);
+            int tapIdx       = s - 2;
+            bool isSavedMute = isTap && app.taps[tapIdx].hasSavedOut;
+
+            float g = isSavedMute
+                ? (ch == 0 ? app.taps[tapIdx].savedOutL : app.taps[tapIdx].savedOutR)
+                : mtd->GetGain(outChans[ch], srcChannels[s]);
+
+            bool active = std::fabs(g) >= 0.0001f;
+            if (view.activeOnly && !active && !interactive) continue;
+
+            float ny = yBoxTop + 24.0f + (s * (yBoxBot - yBoxTop - 32.0f) / 7.0f);
+            ImVec2 nodePos = { L.xOutMixL + 20.0f, ny };
+            float srcX     = (s == 0) ? L.xRailL : ((s == 1) ? L.xRailR : (L.xTapOutBus + tapIdx * 10.0f));
+            bool wireDim   = interactive && (view.hoveredTap != -1 && (!isTap || view.hoveredTap != tapIdx));
+
+            if (active) {
+                DrawSchematicWire(dl, {srcX, ny}, {nodePos.x - 5.5f, ny}, srcX,
+                                  g, wireDim, view.showBridgeArcs, L.vertRails);
+                dl->AddLine({nodePos.x + 5.5f, ny}, {outSumPos.x - 8.0f, outSumPos.y},
+                            (g >= 0.0f ? chCol : IM_COL32(255, 110, 90, 210)), 1.3f);
+            }
+            DrawOperatorNode(dl, nodePos, 5.5f, true, active ? chCol : colDim, IM_COL32(20, 24, 30, 255));
+
+            if (active && view.showGainLabels) {
+                char buf[16];
+                snprintf(buf, sizeof(buf), "%+.2f", g);
+                dl->AddText({nodePos.x + 10.0f, ny - 6.0f}, colText, buf);
+            }
+            if (interactive) {
+                char lbl[64];
+                snprintf(lbl, sizeof(lbl), "%s -> %s", srcNames[s], outLabels[ch]);
+                DrawInteractiveGainPopup(app, nodePos, outChans[ch], srcChannels[s], lbl, isSavedMute, tapIdx, ch == 1);
+            }
+        }
+
+        DrawOperatorNode(dl, outSumPos, 8.0f, false, chCol, IM_COL32(35, 42, 54, 255));
+        dl->AddLine({outSumPos.x + 8.0f, yBoxMid}, {outGainPos.x - 8.0f, yBoxMid}, chCol, 1.5f);
+        DrawOperatorNode(dl, outGainPos, 8.0f, true,
+                         std::fabs(mtd->GetGain(outChans[ch], master)) > 0.0001f ? chCol : colDim,
+                         IM_COL32(35, 42, 54, 255));
+        if (interactive) {
+            char mLbl[64];
+            snprintf(mLbl, sizeof(mLbl), "%s Master Gain", outLabels[ch]);
+            DrawInteractiveGainPopup(app, outGainPos, outChans[ch], master, mLbl, false, 0, ch == 1);
+        }
+
+        dl->AddLine({outGainPos.x + 8.0f, yBoxMid}, {L.xOutEnd, yBoxMid}, chCol, 2.0f);
+        dl->AddText({L.xOutMixR + 10.0f, yBoxMid - 16.0f}, chCol, outLabels[ch]);
+    }
+}
+
+} // namespace
+
 void DrawDiagramWindow(AppState& app) {
     if (!app.showDiagramWindow) return;
 
+    auto& view = app.diagramView;
     if (ImGui::Begin("Signal Flow Diagram (Live)", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize)) {
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        ImVec2 sz = ImGui::GetContentRegionAvail();
-        ImDrawList* d = ImGui::GetWindowDrawList();
+        if (ImGui::RadioButton("Compact Bus", view.mode == DiagramMode::CompactBus))
+            view.mode = DiagramMode::CompactBus;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Classic Schematic", view.mode == DiagramMode::ClassicSchematic))
+            view.mode = DiagramMode::ClassicSchematic;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Interactive Patch", view.mode == DiagramMode::InteractivePatch))
+            view.mode = DiagramMode::InteractivePatch;
 
-        d->AddRectFilled(p, ImVec2(p.x + sz.x, p.y + sz.y), IM_COL32(20, 22, 27, 255), 4.0f);
-
-        float sx = std::max(0.5f, sz.x / 640.0f);
-        float midY = p.y + sz.y * 0.5f;
-
-        d->AddRectFilled(ImVec2(p.x + 25 * sx, midY - 40), ImVec2(p.x + 115 * sx, midY + 40), IM_COL32(38, 70, 90, 255), 5.0f);
-        d->AddText(ImVec2(p.x + 42 * sx, midY - 14), IM_COL32(255, 255, 255, 255), "STEREO\nINPUT");
-
-        float busX = p.x + 185 * sx;
-        d->AddLine(ImVec2(p.x + 115 * sx, midY), ImVec2(busX, midY), IM_COL32(100, 210, 240, 255), 2.0f);
-        d->AddLine(ImVec2(busX, p.y + 30), ImVec2(busX, p.y + sz.y - 30), IM_COL32(100, 210, 240, 255), 3.0f);
-        d->AddText(ImVec2(busX - 35, p.y + 10), IM_COL32(100, 210, 240, 255), "8x9 MIX MATRIX");
-
-        int outL = mtd->ChannelID(0);
-        int outR = mtd->ChannelID(1);
-        float outMasterL = mtd->GetGain(outL, mtd->OverallID());
-        float outMasterR = mtd->GetGain(outR, mtd->OverallID());
-
-        float tapLeftX  = p.x + 245 * sx;
-        float tapRightX = p.x + 415 * sx;
-        float outBoxX   = p.x + 515 * sx;
-
-        // Dry through-lines from Mix Matrix to Stereo Output (if active)
-        float dryL = std::fabs(mtd->GetGain(outL, mtd->ChannelID(0)) * outMasterL);
-        float dryR = std::fabs(mtd->GetGain(outR, mtd->ChannelID(1)) * outMasterR);
-        if (dryL > 0.01f) {
-            d->AddLine(ImVec2(busX, midY - 12), ImVec2(outBoxX, midY - 22),
-                       IM_COL32(56, 200, 240, 140), 1.5f);
-        }
-        if (dryR > 0.01f) {
-            d->AddLine(ImVec2(busX, midY + 12), ImVec2(outBoxX, midY + 22),
-                       IM_COL32(245, 165, 55, 140), 1.5f);
+        if (view.mode != DiagramMode::CompactBus) {
+            ImGui::SameLine(0.0f, 20.0f);
+            ImGui::Checkbox("Active Only", &view.activeOnly);
+            ImGui::SameLine();
+            ImGui::Checkbox("Gain Labels", &view.showGainLabels);
+            ImGui::SameLine();
+            ImGui::Checkbox("Bridge Arcs", &view.showBridgeArcs);
         }
 
-        for (int i = 0; i < 6; i++) {
-            float ty = p.y + 35 + i * ((sz.y - 70) / 5.0f);
-            d->AddLine(ImVec2(busX, ty), ImVec2(tapLeftX, ty), IM_COL32(180, 180, 190, 255), 1.5f);
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 210.0f);
+        ImGui::TextColored(ImVec4(0.22f, 0.78f, 0.94f, 1.0f), "+Phase/L");
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.96f, 0.65f, 0.22f, 1.0f), "-Phase/R");
+        ImGui::SameLine();
+        ImGui::TextDisabled("(x)Mul (+)Sum");
+        ImGui::Separator();
 
-            float pan = app.taps[i].GetPanFromMTD(i);
-            char panTag[12];
-            if (std::fabs(pan) < 0.02f) snprintf(panTag, sizeof(panTag), "C");
-            else if (pan < 0.0f) snprintf(panTag, sizeof(panTag), "L%.0f", -pan * 100.0f);
-            else snprintf(panTag, sizeof(panTag), "R%.0f", pan * 100.0f);
+        if (view.mode == DiagramMode::CompactBus) {
+            RenderCompactBusMode(app);
+        } else {
+            bool interactive = (view.mode == DiagramMode::InteractivePatch);
+            ImGui::BeginChild("SchematicCanvas", {0, 0}, false, ImGuiWindowFlags_HorizontalScrollbar);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            SchematicLayout L = BuildSchematicLayout(ImGui::GetCursorScreenPos(), ImGui::GetContentRegionAvail());
 
-            bool isSilenced = app.taps[i].hasSavedOut;
-            ImU32 boxFill   = isSilenced ? IM_COL32(42, 38, 36, 255) : IM_COL32(65, 52, 34, 255);
-            ImU32 boxBorder = isSilenced ? IM_COL32(130, 90, 85, 255) : IM_COL32(245, 165, 55, 255);
+            dl->AddRectFilled(L.origin, {L.origin.x + L.W, L.origin.y + L.H}, IM_COL32(20, 22, 27, 255), 4.0f);
 
-            d->AddRectFilled(ImVec2(tapLeftX, ty - 13), ImVec2(tapRightX, ty + 13), boxFill, 4.0f);
-            d->AddRect(ImVec2(tapLeftX, ty - 13), ImVec2(tapRightX, ty + 13), boxBorder, 4.0f);
+            ImU32 colCyan  = IM_COL32(56, 200, 240, 235);
+            ImU32 colAmber = IM_COL32(245, 165, 55, 235);
 
-            char buf[56];
-            snprintf(buf, sizeof(buf), "Tap %d (%u) [%s]%s", i + 1, mtd->delaylen[i], panTag, isSilenced ? " M" : "");
-            d->AddText(ImVec2(tapLeftX + 7, ty - 7), IM_COL32(255, 230, 190, 255), buf);
+            dl->AddText({L.xInLabel, L.yInL - 14.0f}, colCyan, "left input");
+            dl->AddLine({L.xInLabel, L.yInL}, {L.xOutMixL + 22.0f, L.yInL}, colCyan, 1.6f);
+            dl->AddLine({L.xRailL, L.yInL}, {L.xRailL, L.origin.y + L.H - 45.0f}, colCyan, 1.6f);
 
-            // Feedback bus loop back to 8x9 Mix Matrix
-            float fbX = tapRightX + (15 + i * 5) * sx;
-            d->AddLine(ImVec2(tapRightX, ty), ImVec2(fbX, ty), IM_COL32(245, 165, 55, 150), 1.5f);
-            d->AddLine(ImVec2(fbX, ty), ImVec2(fbX, p.y + sz.y - 18 - i * 2), IM_COL32(245, 165, 55, 150), 1.5f);
-            d->AddLine(ImVec2(fbX, p.y + sz.y - 18 - i * 2), ImVec2(busX, p.y + sz.y - 18 - i * 2), IM_COL32(245, 165, 55, 150), 1.5f);
+            dl->AddText({L.xInLabel, L.yInR - 14.0f}, colAmber, "right input");
+            dl->AddLine({L.xInLabel, L.yInR}, {L.xOutMixL + 22.0f, L.yInR}, colAmber, 1.6f);
+            dl->AddLine({L.xRailR, L.yInR}, {L.xRailR, L.origin.y + L.H - 35.0f}, colAmber, 1.6f);
 
-            // Direct Stereo Output sends (Cyan = Left Out, Amber = Right Out)
-            float sendL = std::fabs(mtd->GetGain(outL, i) * outMasterL);
-            float sendR = std::fabs(mtd->GetGain(outR, i) * outMasterR);
-            if (sendL > 0.01f) {
-                int alphaL = (int)std::clamp(sendL * 255.0f, 70.0f, 255.0f);
-                d->AddLine(ImVec2(tapRightX, ty - 3), ImVec2(outBoxX, midY - 16),
-                           IM_COL32(56, 200, 240, alphaL), 1.5f + sendL * 1.5f);
+            int nextHovered = RenderSchematicTaps(dl, L, app, interactive);
+            if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+                view.hoveredTap = nextHovered;
             }
-            if (sendR > 0.01f) {
-                int alphaR = (int)std::clamp(sendR * 255.0f, 70.0f, 255.0f);
-                d->AddLine(ImVec2(tapRightX, ty + 3), ImVec2(outBoxX, midY + 16),
-                           IM_COL32(245, 165, 55, alphaR), 1.5f + sendR * 1.5f);
-            }
+            RenderSchematicOutputs(dl, L, app, interactive);
+
+            ImGui::Dummy({L.W, L.H});
+            ImGui::EndChild();
         }
-
-        d->AddRectFilled(ImVec2(outBoxX, midY - 40), ImVec2(outBoxX + 100 * sx, midY + 40), IM_COL32(38, 90, 65, 255), 5.0f);
-        d->AddText(ImVec2(outBoxX + 22 * sx, midY - 14), IM_COL32(255, 255, 255, 255), "STEREO\nOUTPUT");
-
-        // Color legend in top-right corner
-        d->AddText(ImVec2(p.x + sz.x - 145, p.y + 10), IM_COL32(56, 200, 240, 255), "L Out");
-        d->AddText(ImVec2(p.x + sz.x - 95, p.y + 10), IM_COL32(245, 165, 55, 255), "R Out");
     }
     ImGui::End();
 }

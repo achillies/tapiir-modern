@@ -25,14 +25,13 @@ void RegisterTapTempo(AppState& app) {
     static std::vector<Uint64> tapTimes;
     Uint64 now = SDL_GetTicks64();
 
-    // Reset history if more than 2 seconds passed since last tap
     if (!tapTimes.empty() && (now - tapTimes.back()) > 2000) {
         tapTimes.clear();
     }
 
     tapTimes.push_back(now);
     if (tapTimes.size() > 5) {
-        tapTimes.erase(tapTimes.begin()); // Keep rolling window of last 4 intervals
+        tapTimes.erase(tapTimes.begin());
     }
 
     if (tapTimes.size() >= 2) {
@@ -54,14 +53,13 @@ void RegisterTapTempo(AppState& app) {
     }
 }
 
-    void ApplyPingPongMatrix(AppState& app, float feedback, float wetLevel, bool stereoInputSum) {
+void ApplyPingPongMatrix(AppState& app, float feedback, float wetLevel, bool stereoInputSum) {
     int inL  = mtd->ChannelID(0);
     int inR  = mtd->ChannelID(1);
     int outL = mtd->ChannelID(0);
     int outR = mtd->ChannelID(1);
     int master = mtd->OverallID();
 
-    // Clear all tap input mixers and output tap sends
     for (int t = 0; t < 6; t++) {
         for (int g = 0; g < 8; g++) mtd->SetGain(t, g, 0.0f);
         mtd->SetGain(t, master, 1.0f);
@@ -69,22 +67,18 @@ void RegisterTapTempo(AppState& app) {
         mtd->SetGain(outR, t, 0.0f);
     }
 
-    // Feed dry input into Tap 1 (L, or L+R summed)
     mtd->SetGain(0, inL, 1.0f);
     if (stereoInputSum) mtd->SetGain(0, inR, 1.0f);
 
-    // Cascade Tap 1 -> Tap 2 -> Tap 3 -> Tap 4 -> Tap 5 -> Tap 6, plus Tap 6 -> Tap 1 loop
     for (int t = 0; t < 6; t++) {
         int prevTap = (t == 0) ? 5 : (t - 1);
         mtd->SetGain(t, prevTap, feedback);
 
-        // Alternate panning: Odd taps (0,2,4) -> Left, Even taps (1,3,5) -> Right
         bool isLeft = (t % 2 == 0);
         mtd->SetGain(outL, t, isLeft ? wetLevel : 0.0f);
         mtd->SetGain(outR, t, isLeft ? 0.0f : wetLevel);
     }
 
-    // Keep dry signal unity on outputs & master gain at 1.0
     mtd->SetGain(outL, inL, 1.0f);
     mtd->SetGain(outR, inR, 1.0f);
     mtd->SetGain(outL, master, 1.0f);
@@ -129,7 +123,6 @@ void ApplyModernAudioStyle() {
     c[ImGuiCol_Text]             = ImVec4(0.92f, 0.94f, 0.96f, 1.00f);
     c[ImGuiCol_TextDisabled]     = ImVec4(0.50f, 0.54f, 0.60f, 1.00f);
 }
-
 void DrawGainControl(const char* label, int mixerID, int gainID, bool isMaster = false) {
     ImGui::PushID(mixerID * 32 + gainID);
     float val = mtd->GetGain(mixerID, gainID);
@@ -171,17 +164,17 @@ void DrawMixerPanel(const char* title, int mixerID) {
     ImGui::Columns(1);
     ImGui::EndChild();
 }
+
 void DrawTapPanel(const char* title, int tapID, TapUIState& state, AppState& app) {
     ImGui::BeginChild(title, ImVec2(245, 195), true);
     ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.22f, 1.0f), "%s", title);
     ImGui::SameLine();
     ImGui::TextDisabled("(%.1f ms)", (state.samples / 48000.0f) * 1000.0f);
 
-    // Right-aligned Mute (M) and Solo (S) buttons in the Tap header
     ImGui::SameLine(ImGui::GetWindowWidth() - 56.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4, 1));
 
-        bool wasMuted = state.muted;
+    bool wasMuted = state.muted;
     if (wasMuted) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.82f, 0.22f, 0.22f, 1.0f));
     if (ImGui::Button("M", ImVec2(20, 0))) {
         state.muted = !state.muted;
@@ -233,7 +226,7 @@ void DrawTapPanel(const char* title, int tapID, TapUIState& state, AppState& app
     }
     ImGui::PopStyleVar();
 
-        ImGui::SetNextItemWidth(125.0f);
+    ImGui::SetNextItemWidth(125.0f);
     if (ImGui::InputInt("##samples", &state.samples, 10, 480)) {
         state.samples = std::max(1, state.samples);
         state.SyncFromSamples();
@@ -287,7 +280,6 @@ void DrawAboutCard(AppState& app) {
 }
 
 } // namespace
-
 void run_gui(void) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) return;
 
@@ -296,7 +288,7 @@ void run_gui(void) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-        SDL_Window* window = SDL_CreateWindow("TAPIIR - Real-Time Multitap Delay",
+    SDL_Window* window = SDL_CreateWindow("TAPIIR - Real-Time Multitap Delay",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1340, 880,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     SDL_Window* irWindow = nullptr;
@@ -338,7 +330,7 @@ void run_gui(void) {
     bool done = false;
     while (!done) {
         SDL_Event event;
-                while (SDL_PollEvent(&event)) {
+        while (SDL_PollEvent(&event)) {
             if (irWindow && irCtx && event.window.windowID == SDL_GetWindowID(irWindow))
                 ImGui::SetCurrentContext(irCtx);
             else if (diagramWindow && diagramCtx && event.window.windowID == SDL_GetWindowID(diagramWindow))
@@ -360,8 +352,6 @@ void run_gui(void) {
             }
         }
         ImGui::SetCurrentContext(mainCtx);
-
-
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
@@ -370,8 +360,8 @@ void run_gui(void) {
         ImGui::SetNextWindowPos(vp->WorkPos);
         ImGui::SetNextWindowSize(vp->WorkSize);
         ImGui::Begin("TapiirWorkspace", nullptr,
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoBringToFrontOnFocus);
+            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
         if (ImGui::Button("Load Preset")) { ScanDirectory(app); app.fileModalIsSave = false; app.showFileModal = true; }
         ImGui::SameLine(0, 12);
@@ -407,10 +397,10 @@ void run_gui(void) {
 
         ImGui::SameLine(0, 6);
         if (ImGui::Button("Tap")) {
-        RegisterTapTempo(app);
+            RegisterTapTempo(app);
         }
         if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Tap Tempo (or press 'T' key)");
+            ImGui::SetTooltip("Tap Tempo (or press 'T' key)");
         }
         ImGui::SameLine(0, 18);
         static float hpHz = 20.0f;
@@ -469,14 +459,14 @@ void run_gui(void) {
                     ImGui::SameLine(0, 6);
                     DrawTapPanel(tapNames[row][col], tapIDs[row][col], app.taps[tapIDs[row][col]], app);
                 }
-                                    } else {
+            } else {
                 DrawMixerPanel(mixerNames[3][0], mixerIDs[3][0]);
                 ImGui::SameLine(0, 11);
                 DrawAboutCard(app);
                 ImGui::SameLine(0, 11);
 
                 ImGui::BeginGroup();
-                ImGui::Dummy(ImVec2(0, 46)); // Vertically centers the 3-button stack in the 195px row
+                ImGui::Dummy(ImVec2(0, 46));
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 8));
 
                 if (ImGui::Button("Ping-Pong", ImVec2(88, 28))) {
@@ -528,9 +518,7 @@ void run_gui(void) {
                 ImGui::SameLine(0, 11);
                 DrawMixerPanel(mixerNames[3][1], mixerIDs[3][1]);
             }
-
         }
-
         DrawFileModal(app);
 
         ImGui::End();
@@ -541,7 +529,8 @@ void run_gui(void) {
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window);
-                     if (app.showIRWindow) {
+
+        if (app.showIRWindow) {
             if (!irWindow) {
                 irWindow = SDL_CreateWindow("TAPIIR - Live Stereo Impulse Response",
                     SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 640, 420,
@@ -588,10 +577,10 @@ void run_gui(void) {
             SDL_GL_MakeCurrent(window, gl_context);
         }
 
-                 if (app.showDiagramWindow) {
+        if (app.showDiagramWindow) {
             if (!diagramWindow) {
                 diagramWindow = SDL_CreateWindow("TAPIIR - Live Signal Flow Diagram",
-                    SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 660, 380,
+                    SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 1060, 680,
                     SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
                 SDL_GL_MakeCurrent(diagramWindow, gl_context);
                 diagramCtx = ImGui::CreateContext(ImGui::GetIO().Fonts);
@@ -602,7 +591,7 @@ void run_gui(void) {
             }
             SDL_GL_MakeCurrent(diagramWindow, gl_context);
             ImGui::SetCurrentContext(diagramCtx);
-            int dgW = 660, dgH = 380;
+            int dgW = 1060, dgH = 680;
             SDL_GetWindowSize(diagramWindow, &dgW, &dgH);
 
             ImGui_ImplOpenGL3_NewFrame();
